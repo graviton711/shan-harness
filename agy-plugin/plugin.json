@@ -1,0 +1,5 @@
+{
+  "name": "shan-harness",
+  "version": "1.0.0",
+  "description": "Portable rules, skills, and lifecycle guardrails (session context, work-state gate, follow-through) for Antigravity CLI."
+}

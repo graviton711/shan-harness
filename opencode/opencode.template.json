@@ -1,0 +1,22 @@
+{
+    "$schema": "https://opencode.ai/config.json",
+    "experimental": {
+        "todo": true
+    },
+    "mcp": {
+        "servers": {
+            "browse": {
+                "type": "local",
+                "command": [
+                    "{{BROWSE_BIN}}",
+                    "mcp"
+                ],
+                "cwd": "{{HOME}}",
+                "pool": true,
+                "environment": {
+                    "OPENCODE_BROWSER_RUNTIME": "auto-update"
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,41 @@
+{
+  "shan-temporal-context": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./hooks/session-start.mjs",
+        "timeout": 10
+      }
+    ]
+  },
+  "shan-work-state": {
+    "PostToolUse": [
+      {
+        "matcher": "update_steps",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/work-state-hook.mjs",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/work-state-hook.mjs",
+        "timeout": 15
+      }
+    ]
+  },
+  "shan-follow-through": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./hooks/follow-through-hook.mjs",
+        "timeout": 20
+      }
+    ]
+  }
+}

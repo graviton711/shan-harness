@@ -1,0 +1,38 @@
+## 6. "Common misses" checklist
+
+- Double click / double form submit / button spam during loading; guard via disable + idempotency on the backend.
+- Browser Back/Forward, F5 mid-flow, direct deeplink, opening in a new tab, manual URL edits.
+- Session expiring mid-action (the next action catches a 401 → re-login preserving intent); logout in another tab.
+- Request races (latest-wins, out-of-order, cancel on filter change); debounce + abort.
+- Handler self-cancellation (the button reacts, but the final state ≠ the label's promise): a second call cancels the first via its side effect (set a flag → the next store setter reset it); `useEffect`/tab switch resets what was just set; "Save/Delete/Send" only validates or sets a flag without an API call; the `if(state)` branch is always false. Verify the final state across all layers (UI ↔ store/storage ↔ network), not the mere fact of a reaction.
+- Empty list / exactly 1 item / 1000+ items (rendering, pagination, virtualization, perf).
+- Emoji (ZWJ sequences) / RTL / special characters / surrogate pairs; grapheme clusters in length counters.
+- Long content and extreme widths: wrapping without clipping, no horizontal scroll at the narrowest and widest supported viewport.
+- DST / timezones / clock skew / Feb 29 / day boundary / midnight UTC vs local / "5 minutes ago" never in the future.
+- IDOR (someone else's id in the request while the button is hidden in the UI), vertical escalation (admin endpoint), mass assignment.
+- Paste (trim/format stripping) / autofill not triggering live validation / drag-n-drop of text.
+- Multi-tab (logout/change in tab A → reaction in tab B), concurrent editing (lost update).
+- Idempotency (a repeat after a timeout/retry does not create a duplicate payment/order); idempotency-key per action, not per retry.
+- Whitespace only / NBSP / zero-width in a required field (= empty after trim).
+- Double slash/trailing slash/letter case in the URL, redirect loops, open redirect (`?next=` to an external domain).
+- Broken image → alt/placeholder; font that fails to load (FOUT/FOIT); a blocked tracker does not take down the UI.
+- Optimistic update + backend error → UI rollback; partial failure of a composite operation → roll back all steps.
+- Offline at the moment of submit (data is not lost) and network recovery without duplicates.
+- Server-side validation with the client bypassed (payload edited in DevTools slips past UI checks).
+- Numbers > 2^53 (id as string, precision loss in JS); money in float (losing cents).
+- Empty array vs `null` vs missing field in the response — the UI handles all three; unknown enum value → fallback without a crash.
+- prefers-color-scheme (dark theme). Accessibility (WCAG, focus ring, aria, forced-colors, reduced-motion) is out of scope here — use a dedicated a11y checklist.
+- Touch: stuck hover, hover-only functionality unreachable by tap, tap targets <44px.
+- CSV injection on export (`=`/`+`/`@`); files (double extension, magic bytes, SVG with XSS, ZIP bomb).
+- Consumer/poison message blocking a partition; webhook without signature/dedup; cron during DST (skip/duplicate).
+- Cache key without tenant/locale/permissions (leaking others' data via a shared cache); stale after write.
+- False/stuck validation error: an error shown on a field filled correctly via the intended path (picking a date in the calendar, a dropdown, address autocomplete), or an error that does not clear the instant it's fixed but only after a re-focus/blur — this is a DEFECT, not "cosmetics". Check when the error clears, not only when it appears.
+- Bulk-editing test cases after a requirement change: a find-and-replace is safe only for ATOMIC values (element name, label text, test data value, URL, input mask). Steps and expected results must be edited one by one - the same step sits at a different point of the scenario in each test case, so a blanket replace produces duplicated consecutive steps, an expected error where nothing could have failed yet, and leftovers of the old model inside longer sentences. After any bulk replace, re-read every affected test case in full, not just the changed line, and grep for fragments of the old wording, not only the exact replaced phrase.
+- Retesting after fixes only against the baseline spec, without diffing the previous run — regressions in the fixed element's neighbors slip through (centering shifted, a margin drifted); coordinates that changed for no stated reason must be followed up explicitly.
+- "Clipped content" on an element screenshot of a container with protruding children is a capture artifact, not a defect; do the visual check on a shot of the whole block or the viewport.
+- **Intersections of states, not just individual axes.** When a screen has several independent toggles (overlay open/closed × active tab × filter on/off × display mode), running each axis on its own leaves a gap exactly in the intersection cells: "open overlay × tab switch", "active filter × section change", "open dropdown × submit". Build a state matrix and walk the intersections; prioritise every combination that involves a context switch (tab, route, region, display mode).
+- **A found defect → an immediate check of every same-type element.** A defect in one instance of a pattern (horizontal scroller, card, banner) is a hypothesis for every carrier of the same class/pattern on the page and on neighbouring page types. Precedent: a missing-scroll defect was found in the sidebar menu, while an identical table-of-contents strip with the same defect was missed.
+- **Measure styles on the node that carries the rule.** `getComputedStyle` on a link/parent returns the inherited font when the real rule sits on a nested span — a false defect, or a real one missed. Before a typography verdict, find the node the rule is declared on (DevTools → Computed → source) and measure that one. With a non-standard weight mapping (500 = SemiBold), verify the cut by measuring the rendered string width, not by the `font-weight` value.
+- **Clickability is verified by action, not by markup.** A missing `a` tag does not prove an element is not clickable (a JS handler on a div still navigates), and a present `a`/pointer does not prove it works (an href pointing to the page itself). The verdict comes only from a click (plus Ctrl+click for target=_blank/JS handlers) while observing the final URL and the network; take the production baseline of the same element the same way, not from the DOM. A typical trap: the selector samples a neighbouring element with similar text instead of the target — confirm what exactly was measured.
+- **Pass is granted per every expected-result line of the step, not per the headline behaviour.** Before setting the status, walk the expected results line by line: if the main action is verified but the line about the cursor/background/text is not, the step is not verified.
+- **A "known behaviour" label does not close an element.** Behaviour reproduced on production or on a reference analogue answers only "is this a regression", not "is there a defect here". An element marked that way stays under test in combinations with the new functionality: bugs that do not reproduce "on their own" live exactly there. A comparison against the reference informs severity and attribution, it is not a reason to stop investigating.

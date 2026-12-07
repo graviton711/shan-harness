@@ -1,0 +1,23 @@
+{
+  "name": "shan-harness",
+  "version": "1.0.0",
+  "description": "Portable one-command agent harness for OpenCode and Antigravity (agy CLI)",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "shan-harness": "./bin/shan-harness.mjs"
+  },
+  "scripts": {
+    "pack-harness": "node ./bin/shan-harness.mjs pack",
+    "install-harness": "node ./bin/shan-harness.mjs install --target both",
+    "doctor": "node ./bin/shan-harness.mjs doctor"
+  },
+  "files": [
+    "bin/",
+    "opencode/",
+    "agy-plugin/",
+    "README.md"
+  ]
+}
