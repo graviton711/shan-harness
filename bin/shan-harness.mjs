@@ -192,6 +192,7 @@ function cmdPack(opts) {
     const src = join(sourceDir, sub);
     const dst = join(OPENCODE_BUNDLE, sub);
     if (existsSync(src)) copyTreeClean(src, dst);
+    else rmSync(dst, { recursive: true, force: true });
   }
 
   const agentsSrc = resolveAgentsSource(opts, sourceDir);
