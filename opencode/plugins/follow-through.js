@@ -108,17 +108,27 @@ export async function shouldContinue(user, last, tools, signal, label = "?") {
     trace(`[${String(label).slice(0, 13)}] no decision key`)
     return null
   }
+  const payload = JSON.stringify({
+    model: DECISION_MODEL,
+    input: decisionInput(user, last, tools),
+    questions: QUESTIONS,
+  })
   try {
-    const response = await fetch(DECISION_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-      body: JSON.stringify({
-        model: DECISION_MODEL,
-        input: decisionInput(user, last, tools),
-        questions: QUESTIONS,
-      }),
-      signal,
-    })
+    let response
+    for (let attempt = 0; attempt < 2; attempt++) {
+      response = await fetch(DECISION_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+        body: payload,
+        signal,
+      })
+      if (response.status !== 429 || attempt === 1) break
+      trace(`[${String(label).slice(0, 13)}] decisions http 429, retrying in 7s`)
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, 7_000)
+        signal?.addEventListener("abort", () => { clearTimeout(timer); reject(new Error("aborted")) }, { once: true })
+      })
+    }
     if (!response.ok) {
       trace(`[${String(label).slice(0, 13)}] decisions http ${response.status}`)
       return null

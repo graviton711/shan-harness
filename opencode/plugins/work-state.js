@@ -105,13 +105,20 @@ function decisionKey() {
   }
 }
 
+const ASK_MIN_GAP_MS = 10_000;
 let apiBackoffUntil = 0;
+let lastAskAt = 0;
 
 // One request, many typed questions. The model returns labels and
 // probabilities, never prose, so nothing here parses a judgement.
 async function ask(input, questions) {
-  if (Date.now() < apiBackoffUntil) {
+  const now = Date.now();
+  if (now < apiBackoffUntil) {
     trace("decision cooldown");
+    return null;
+  }
+  if (now - lastAskAt < ASK_MIN_GAP_MS) {
+    trace("decision min-gap");
     return null;
   }
   const key = decisionKey();
@@ -119,6 +126,7 @@ async function ask(input, questions) {
     trace("decision no-key");
     return null;
   }
+  lastAskAt = now;
   try {
     const response = await fetch(DECISION_URL, {
       method: "POST",

@@ -52,13 +52,19 @@ export function decisionKey() {
 export async function askDecisions(input, questions, timeoutMs = 8000) {
   const key = decisionKey();
   if (!key) return { ok: false, reason: "no-key" };
+  const payload = JSON.stringify({ model: DECISION_MODEL, input, questions });
   try {
-    const res = await fetch(DECISION_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-      body: JSON.stringify({ model: DECISION_MODEL, input, questions }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    let res;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      res = await fetch(DECISION_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+        body: payload,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.status !== 429 || attempt === 1) break;
+      await new Promise((r) => setTimeout(r, 6000));
+    }
     if (!res.ok) return { ok: false, reason: `http-${res.status}` };
     const body = await res.json();
     return { ok: true, answers: body.answers ?? {} };
