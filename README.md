@@ -24,8 +24,8 @@ agy plugin install ./agy-plugin
 ## Layout
 
 - `bin/shan-harness.mjs` — zero-dependency Node CLI (`pack`, `install`, `doctor`).
-- `opencode/` — canonical OpenCode bundle (`AGENTS.md`, `plugins/`, `skills/`, `agents/`, `commands/`, `references/`, `docs/`, `opencode.template.json`).
-- `agy-plugin/` — native Antigravity plugin bundle (`plugin.json`, `mcp_config.json`, `rules/AGENTS.md`, flattened `skills/<name>/SKILL.md`, `hooks.json`, `hooks/*.mjs`).
+- `opencode/` — OpenCode bundle (`AGENTS.md`, `plugins/`, `commands/`, `references/`, `docs/`, `opencode.template.json`).
+- `agy-plugin/` — native Antigravity plugin bundle (`plugin.json`, `mcp_config.json`, `rules/AGENTS.md`, shared flat `skills/<name>/SKILL.md` used by both OpenCode and `agy`, `hooks.json`, `hooks/*.mjs`).
 
 ## Commands
 

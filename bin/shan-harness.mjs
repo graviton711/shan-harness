@@ -19,7 +19,8 @@ const OPENCODE_BUNDLE = join(REPO_ROOT, "opencode");
 const AGY_BUNDLE = join(REPO_ROOT, "agy-plugin");
 const DEFAULT_OPENCODE_DIR = join(homedir(), ".config", "opencode");
 const DEFAULT_AGY_PLUGINS_DIR = join(homedir(), ".gemini", "config", "plugins");
-const OPENCODE_DIRS = ["plugins", "skills", "agents", "commands", "references", "docs"];
+const OPENCODE_DIRS = ["plugins", "agents", "commands", "references", "docs"];
+const SHARED_SKILLS = join(AGY_BUNDLE, "skills");
 
 function parseArgs(argv) {
   const args = argv.slice(2);
@@ -208,26 +209,26 @@ function cmdPack(opts) {
     writeFileSync(join(OPENCODE_BUNDLE, "opencode.template.json"), template, "utf8");
   }
 
-  // Flatten nested skills into agy-plugin/skills/<id>/SKILL.md
-  const agySkillsDst = join(AGY_BUNDLE, "skills");
-  rmSync(agySkillsDst, { recursive: true, force: true });
-  mkdirSync(agySkillsDst, { recursive: true });
+  // Flatten skills once into agy-plugin/skills/<id>/ (shared by both OpenCode and agy)
+  rmSync(join(OPENCODE_BUNDLE, "skills"), { recursive: true, force: true });
+  rmSync(SHARED_SKILLS, { recursive: true, force: true });
+  mkdirSync(SHARED_SKILLS, { recursive: true });
 
-  const skillEntries = collectSkillDirs(join(OPENCODE_BUNDLE, "skills"));
+  const skillEntries = collectSkillDirs(join(sourceDir, "skills"));
   const seen = new Map();
   for (const { id, dir } of skillEntries) {
     if (seen.has(id)) {
       throw new Error(`Duplicate skill id "${id}" at ${dir} and ${seen.get(id)}`);
     }
     seen.set(id, dir);
-    cpSync(dir, join(agySkillsDst, id), {
+    cpSync(dir, join(SHARED_SKILLS, id), {
       recursive: true,
       filter: (p) => !/(?:^|[\\/])(node_modules|\.secrets|\.git)(?:$|[\\/])/.test(p),
     });
   }
 
   console.log(
-    `Packed OpenCode (${OPENCODE_DIRS.join(", ")}, AGENTS.md) and flattened ${skillEntries.length} skills into agy-plugin/skills/.`,
+    `Packed OpenCode (${OPENCODE_DIRS.join(", ")}, AGENTS.md) and ${skillEntries.length} shared skills into agy-plugin/skills/.`,
   );
 }
 
@@ -280,6 +281,13 @@ function installOpenCode(opts) {
     for (const file of listFiles(srcSub)) {
       const rel = relative(srcSub, file);
       syncPair(file, join(targetDir, sub, rel));
+    }
+  }
+
+  if (existsSync(SHARED_SKILLS)) {
+    for (const file of listFiles(SHARED_SKILLS)) {
+      const rel = relative(SHARED_SKILLS, file);
+      syncPair(file, join(targetDir, "skills", rel));
     }
   }
 
