@@ -29,30 +29,66 @@ const QUESTIONS = {
   },
 };
 
+function isModelEntry(e) {
+  return (
+    e?.type === "PLANNER_RESPONSE" ||
+    e?.source === "MODEL" ||
+    e?.role === "assistant" ||
+    e?.type === "assistant" ||
+    e?.author === "model"
+  );
+}
+
+function entryText(e) {
+  if (typeof e?.content === "string" && e.content.trim()) return e.content.trim();
+  if (typeof e?.text === "string" && e.text.trim()) return e.text.trim();
+  if (typeof e?.response === "string" && e.response.trim()) return e.response.trim();
+  if (Array.isArray(e?.content)) {
+    const txt = e.content
+      .filter((p) => p?.type === "text" && typeof p.text === "string")
+      .map((p) => p.text)
+      .join("\n")
+      .trim();
+    if (txt) return txt;
+  }
+  if (Array.isArray(e?.parts)) {
+    const txt = e.parts
+      .filter((p) => typeof p?.text === "string")
+      .map((p) => p.text)
+      .join("\n")
+      .trim();
+    if (txt) return txt;
+  }
+  return "";
+}
+
 function lastAssistantText(entries) {
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
-    if (e?.role === "assistant" || e?.type === "assistant" || e?.author === "model") {
-      if (typeof e.text === "string" && e.text.trim()) return e.text;
-      if (Array.isArray(e.content)) {
-        const txt = e.content
-          .filter((p) => p?.type === "text" && typeof p.text === "string")
-          .map((p) => p.text)
-          .join("\n")
-          .trim();
-        if (txt) return txt;
-      }
-      if (Array.isArray(e.parts)) {
-        const txt = e.parts
-          .filter((p) => typeof p?.text === "string")
-          .map((p) => p.text)
-          .join("\n")
-          .trim();
-        if (txt) return txt;
-      }
-    }
+    if (!isModelEntry(e)) continue;
+    const txt = entryText(e);
+    if (txt) return txt;
   }
   return "";
+}
+
+function turnToolNames(entries) {
+  let start = 0;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i]?.type === "USER_INPUT" || entries[i]?.role === "user") {
+      start = i + 1;
+      break;
+    }
+  }
+  const names = [];
+  for (let i = start; i < entries.length; i++) {
+    const e = entries[i];
+    const calls = e?.tool_calls || e?.toolCalls || [];
+    for (const tc of Array.isArray(calls) ? calls : []) {
+      if (tc?.name) names.push(tc.name);
+    }
+  }
+  return names;
 }
 
 async function run() {
@@ -72,19 +108,25 @@ async function run() {
     return;
   }
 
-  const entries = readTranscript(payload.transcriptPath, 120);
+  const entries = readTranscript(payload.transcriptPath, 160);
   const reply = lastAssistantText(entries);
   if (!reply) {
+    trace("follow-through", `cid=${cid} skip=no-reply entries=${entries.length}`);
     process.stdout.write(JSON.stringify({ decision: "allow" }));
     return;
   }
 
+  const tools = turnToolNames(entries);
+  const listed = tools.slice(-30).map((t) => `- ${t}`).join("\n");
   const digest = [
     "USER REQUEST:",
     clip(userText, 6000),
     "",
     "ASSISTANT CLOSING MESSAGE:",
     clip(reply, 8000),
+    "",
+    `TOOL CALLS THIS TURN (${tools.length}):`,
+    listed || "- none",
   ].join("\n");
 
   const res = await askDecisions(digest, QUESTIONS, 10_000);

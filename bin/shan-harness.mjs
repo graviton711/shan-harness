@@ -339,7 +339,19 @@ function installAgy(opts) {
     }
     const inst = run("agy", ["plugin", "install", AGY_BUNDLE]);
     if (inst.status !== 0) {
-      throw new Error(`agy plugin install failed:\n${inst.stdout}\n${inst.stderr}`);
+      const errOut = `${inst.stdout || ""}\n${inst.stderr || ""}`;
+      const installedDst = join(DEFAULT_AGY_PLUGINS_DIR, "shan-harness");
+      if (/being used by another process|EBUSY/i.test(errOut) && existsSync(installedDst)) {
+        // Windows holds a directory watcher lock while agy is running; sync files in-place.
+        let written = 0;
+        for (const file of listFiles(AGY_BUNDLE)) {
+          const rel = relative(AGY_BUNDLE, file);
+          if (installFile(file, join(installedDst, rel), null, installedDst, false) === "written") written++;
+        }
+        console.log(`[agy] plugin dir locked by running agy; synced ${written} updated file(s) in-place to ${installedDst}`);
+        return;
+      }
+      throw new Error(`agy plugin install failed:\n${errOut}`);
     }
     console.log(`[agy] installed via 'agy plugin install ${AGY_BUNDLE}'`);
     return;

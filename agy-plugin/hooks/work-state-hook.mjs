@@ -76,6 +76,21 @@ function extractStepsFromTranscript(entries) {
   return latest;
 }
 
+function extractLoadedSkills(entries) {
+  const skills = new Set();
+  for (const entry of entries) {
+    const calls = entry?.toolCalls || entry?.tool_calls || (entry?.toolCall ? [entry.toolCall] : []);
+    for (const tc of Array.isArray(calls) ? calls : []) {
+      if (tc?.name !== "read_file") continue;
+      const raw = String(tc?.args?.Path || tc?.args?.path || "").trim();
+      const p = raw.replace(/^["']|["']$/g, "").replace(/\\\\/g, "\\");
+      const m = p.match(/[\\/]skills[\\/]([^\\/]+)[\\/]SKILL\.md$/i);
+      if (m && m[1]) skills.add(m[1]);
+    }
+  }
+  return [...skills];
+}
+
 function summarizeTranscriptTools(entries) {
   const lines = [];
   for (const entry of entries.slice(-60)) {
@@ -113,13 +128,17 @@ async function run() {
   }
 
   // PreInvocation: refresh steps from transcript if available, audit active item periodically
-  const entries = readTranscript(payload.transcriptPath, 300);
+  const entries = readTranscript(payload.transcriptPath, 1000);
   const fromTranscript = extractStepsFromTranscript(entries);
   if (fromTranscript) {
     state.steps = fromTranscript.map((s) => ({ title: String(s.title || ""), status: String(s.status || "pending") }));
   }
 
   const cur = activeStep(state.steps);
+  const loadedFromTranscript = extractLoadedSkills(entries);
+  const mergedLoaded = [...new Set([...(Array.isArray(state.loadedSkills) ? state.loadedSkills : []), ...loadedFromTranscript])];
+  state.loadedSkills = mergedLoaded;
+
   if (!cur) {
     saveJson(stateFile, state);
     process.stdout.write("{}");
@@ -127,8 +146,8 @@ async function run() {
   }
 
   const index = state.steps.indexOf(cur) + 1;
-  const skills = parseSkills(cur.title);
-  const bound = skills.filter((id) => id !== "none");
+  const tagged = parseSkills(cur.title).filter((id) => id !== "none");
+  const bound = [...new Set([...tagged, ...mergedLoaded])];
   const authored = bound.flatMap((id) => authoredGate(id));
 
   // Periodic audit of authored gate lines (every >= 30s if not on cooldown)
