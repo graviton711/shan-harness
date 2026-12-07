@@ -6,7 +6,7 @@ Portable, single-command harness packaging your OpenCode and Antigravity (`agy` 
 
 ```bash
 # Install for both OpenCode and Antigravity (agy CLI)
-npx github:graviton711/shan-harness install --target both
+npx --yes --allow-git=all github:graviton711/shan-harness install --target both
 
 # Or from a local clone
 node bin/shan-harness.mjs install --target opencode
