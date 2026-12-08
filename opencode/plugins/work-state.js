@@ -111,13 +111,13 @@ let lastAskAt = 0;
 
 // One request, many typed questions. The model returns labels and
 // probabilities, never prose, so nothing here parses a judgement.
-async function ask(input, questions) {
+async function ask(input, questions, { bypassGap = false } = {}) {
   const now = Date.now();
   if (now < apiBackoffUntil) {
     trace("decision cooldown");
     return null;
   }
-  if (now - lastAskAt < ASK_MIN_GAP_MS) {
+  if (!bypassGap && now - lastAskAt < ASK_MIN_GAP_MS) {
     trace("decision min-gap");
     return null;
   }
@@ -185,6 +185,7 @@ async function load(ctx, sessionID) {
   }
   markCompleted(state);
   sessions.set(sessionID, state);
+  if (sessions.size > 64) sessions.delete(sessions.keys().next().value);
   return state;
 }
 
@@ -203,7 +204,11 @@ async function save(ctx, sessionID, state) {
 function serial(sessionID, work) {
   const previous = chains.get(sessionID) ?? Promise.resolve();
   const next = previous.then(work, work);
-  chains.set(sessionID, next.catch(() => {}));
+  const settled = next.catch(() => {});
+  chains.set(sessionID, settled);
+  settled.finally(() => {
+    if (chains.get(sessionID) === settled) chains.delete(sessionID);
+  });
   return next;
 }
 
@@ -568,9 +573,9 @@ function mergeTodos(state, todos) {
     if (old) usedOld.add(old);
     const parsedSkills = parseSkillAnnotation(text);
     const skills = parsedSkills ?? [];
-    const oldSkills = old ? parseSkillAnnotation(old.text) : null;
+    const priorSkills = Array.isArray(old?.skills) ? old.skills : [];
     const gateChanged =
-      old && parsedSkills !== null && skills.join(",") !== (oldSkills ?? []).join(",");
+      old && parsedSkills !== null && skills.join(",") !== priorSkills.join(",");
     const base = old
       ? { ...old, text, status: normStatus(todo.status) }
       : { text, status: normStatus(todo.status), skills, checks: [], createdAt: Date.now() };
@@ -695,6 +700,17 @@ function footer(state, item) {
   const gap = actionableGap(item);
   if (!gap) return `⟨work ${index}/${state.items.length} · gate ${metCount(item)}/${item.checks.length} ✓⟩`;
   return `⟨work ${index}/${state.items.length} · gate ${metCount(item)}/${item.checks.length} · audited ${auditAge(item)} · next: ${gap.label}⟩`;
+}
+
+function messageText(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (part && part.type === "text" && typeof part.text === "string" ? part.text : ""))
+      .filter(Boolean)
+      .join("\n");
+  }
+  return JSON.stringify(content ?? "");
 }
 
 function userMessage(text) {
@@ -923,7 +939,7 @@ function evidenceDigest(item, checks, merged) {
   ].join("\n");
 }
 
-async function judgeChecks(checks, digest) {
+async function judgeChecks(checks, digest, opts) {
   const questions = Object.fromEntries(
     checks.map((check, index) => [
       `c${index}`,
@@ -943,7 +959,7 @@ async function judgeChecks(checks, digest) {
       },
     ]),
   );
-  const answers = await ask(digest, questions);
+  const answers = await ask(digest, questions, opts);
   if (!answers) return null;
   const scores = new Map();
   checks.forEach((check, index) => {
@@ -982,7 +998,7 @@ async function audit(ctx, sessionID, state, item, reason) {
   } catch {}
 
   state.lastAudit = Date.now();
-  const scores = await judgeChecks(open, digest);
+  const scores = await judgeChecks(open, digest, { bypassGap: reason === "claim" });
   if (!scores) return "unavailable";
 
   if (windowSince > 0 && !item.windowWidened) {
@@ -995,7 +1011,7 @@ async function audit(ctx, sessionID, state, item, reason) {
       const all = await gatherEvidence(ctx, sessionID, state, 0);
       if (all.length) {
         trace(`[${tag(sessionID)}] audit-recheck window=${windowSince} failing=${failing.length} sessionEvents=${all.length}`);
-        const retry = await judgeChecks(failing, evidenceDigest(item, failing, all));
+        const retry = await judgeChecks(failing, evidenceDigest(item, failing, all), { bypassGap: true });
         if (retry) for (const check of failing) if (retry.has(check.id)) scores.set(check.id, retry.get(check.id));
       }
     }
@@ -1055,7 +1071,7 @@ export default {
           for (let i = event.messages.length - 1; i >= 0; i--) {
             const msg = event.messages[i];
             if (msg?.role !== "user") continue;
-            const raw = typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content ?? "");
+            const raw = messageText(msg.content);
             if (raw.trim().startsWith("<work-state>")) continue;
             lastUserIdx = i;
             lastUser = msg;
@@ -1132,17 +1148,18 @@ export default {
 
     // Per tool call: record it, append the footer the next action is chosen
     // from, and run a cadence audit so the marks do not go stale mid-turn.
-    // `execute` (Code Mode) is skipped because its result is a structured
-    // return value that a footer would corrupt.
+    // `execute` (Code Mode) is still recorded for audit cadence/evidence, but
+    // its result is not mutated with a footer because it is a structured return value.
     registrations.push(
       await ctx.tool.hook("execute.after", async (event) => {
         try {
           const tool = String(event?.tool ?? "");
-          if (/^(execute|todowrite)$/i.test(tool)) return;
+          if (/^todowrite$/i.test(tool)) return;
+          const isExecute = /^execute$/i.test(tool);
           const sessionID = event.sessionID;
           const state = await load(ctx, sessionID);
           recordEvent(sessionID, state, tool, event.input, event);
-          if (markLoaded(state, /^skill$/i.test(tool) ? String(event.input?.id ?? "") : "")) {
+          if (markLoaded(state, /^skill$/i.test(tool) ? String(event.input?.id ?? event.input?.name ?? "") : "")) {
             await save(ctx, sessionID, state);
           }
 
@@ -1150,7 +1167,7 @@ export default {
           if (!item || !item.checks?.length) return;
           // A footer is debt, not status: append it only while an actionable
           // gap exists, or once as a clearance mark when the item hits all met.
-          if (event.status === "completed") {
+          if (event.status === "completed" && !isExecute) {
             if (actionableGap(item)) {
               event.result = appendText(event.result, footer(state, item));
               trace(`[${tag(sessionID)}] footer tool=${tool}`);
@@ -1168,7 +1185,12 @@ export default {
             state.events.filter((entry) => entry.t >= (item.auditedAt ?? item.startedAt ?? 0)).length >= AUDIT_EVENTS
           ) {
             state.auditing = true;
-            void audit(ctx, sessionID, state, item, "cadence")
+            void serial(sessionID, async () => {
+              const liveState = await load(ctx, sessionID);
+              const liveItem = currentItem(liveState);
+              if (!liveItem || !liveItem.checks?.length || !sameItem(liveItem.text, item.text)) return;
+              await audit(ctx, sessionID, liveState, liveItem, "cadence");
+            })
               .catch((error) => trace(`[${tag(sessionID)}] audit-error ${String(error).slice(0, 100)}`))
               .finally(() => {
                 state.auditing = false;
@@ -1189,7 +1211,6 @@ export default {
           const sessionID = event.sessionID;
           await serial(sessionID, async () => {
             const state = await load(ctx, sessionID);
-            recordEvent(sessionID, state, "todowrite", event.input, event);
             const todos = Array.isArray(event.input?.todos) ? event.input.todos : [];
             if (!todos.length) return;
             // A claim is a transition to completed, not a re-statement of an

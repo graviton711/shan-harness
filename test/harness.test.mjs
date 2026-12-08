@@ -1,0 +1,586 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const REPO_ROOT = resolve(import.meta.dirname, "..");
+const WS_PATH = join(REPO_ROOT, "opencode", "plugins", "work-state.js");
+const FT_PATH = join(REPO_ROOT, "opencode", "plugins", "follow-through.js");
+const SR_PATH = join(REPO_ROOT, "opencode", "plugins", "skill-router", "index.js");
+const TC_PATH = join(REPO_ROOT, "opencode", "plugins", "temporal-context.js");
+const AGY_DIR = join(REPO_ROOT, "agy-plugin");
+const HOOKS_DIR = join(AGY_DIR, "hooks");
+const CLI_PATH = join(REPO_ROOT, "bin", "shan-harness.mjs");
+
+const { default: wsPlugin, __test: ws } = await import(pathToFileURL(WS_PATH).href);
+const { default: ftPlugin, shouldContinue, __test: ft } = await import(pathToFileURL(FT_PATH).href);
+const { default: srPlugin } = await import(pathToFileURL(SR_PATH).href);
+const { default: tcPlugin } = await import(pathToFileURL(TC_PATH).href);
+
+function runHook(file, inputObj, extraEnv = {}) {
+  const res = spawnSync(process.execPath, [join(HOOKS_DIR, file)], {
+    cwd: AGY_DIR,
+    input: JSON.stringify(inputObj),
+    encoding: "utf8",
+    env: { ...process.env, PLUGIN_ROOT: AGY_DIR, ...extraEnv },
+  });
+  return { status: res.status, out: res.stdout?.trim() ?? "", err: res.stderr?.trim() ?? "" };
+}
+
+// ---------------------------------------------------------------------------
+// 1. work-state.js tests
+// ---------------------------------------------------------------------------
+
+test("work-state: windowWidened session-wide audit-recheck is NOT blocked by ASK_MIN_GAP_MS", async () => {
+  const origFetch = globalThis.fetch;
+  const origKey = process.env.GEMINI_DECISION_API_KEY;
+  process.env.GEMINI_DECISION_API_KEY = "test-fake-key";
+  let fetchCalls = 0;
+  globalThis.fetch = async (_url, init) => {
+    fetchCalls++;
+    const body = JSON.parse(init.body);
+    const hasEarlyProof = String(body.input).includes("path=early_proof.txt");
+    const answers = Object.fromEntries(
+      Object.keys(body.questions).map((k) => [k, { noul: hasEarlyProof ? 0.95 : 0.1 }]),
+    );
+    return { ok: true, status: 200, json: async () => ({ answers }) };
+  };
+  try {
+    const store = new Map();
+    const hooks = { session: {}, tool: [] };
+    const earlyTime = Date.now() - 60_000;
+    const lateTime = Date.now();
+    const mockCtx = {
+      storage: { get: async (k) => store.get(k), set: async (k, v) => store.set(k, v) },
+      skill: { list: async () => ({ data: [] }) },
+      session: {
+        hook: async (name, fn) => { hooks.session[name] = fn; return { dispose() {} }; },
+        context: async () => [
+          {
+            time: { created: earlyTime },
+            content: [
+              {
+                type: "tool",
+                name: "read",
+                time: { completed: earlyTime },
+                state: { status: "completed", input: { path: "early_proof.txt" }, content: [{ type: "text", text: "verified" }] },
+              },
+            ],
+          },
+          {
+            time: { created: lateTime + 50 },
+            content: [
+              {
+                type: "tool",
+                name: "shell",
+                time: { completed: lateTime + 50 },
+                state: { status: "completed", input: { command: "echo ping" }, content: [{ type: "text", text: "ping" }] },
+              },
+            ],
+          },
+        ],
+        get: async () => ({}),
+      },
+      tool: { hook: async (name, fn) => { hooks.tool.push({ name, fn }); return { dispose() {} }; } },
+    };
+    const dispose = await wsPlugin.setup(mockCtx);
+    const todoAfter = hooks.tool.filter((h) => h.name === "execute.after")[1].fn;
+    const ev = {
+      tool: "todowrite",
+      sessionID: "ses_widened_retry",
+      status: "completed",
+      input: { todos: [{ content: "Verify early_proof.txt. Position: read directly [skills: none]", status: "completed" }] },
+      result: { content: "Todos updated" },
+    };
+    await todoAfter(ev);
+    await dispose();
+    assert.equal(fetchCalls, 2, `expected narrow + widened session fetch (2), got ${fetchCalls}`);
+    assert.ok(String(ev.result.content).includes("complete (all gate lines met)"), `got: ${ev.result.content}`);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origKey === undefined) delete process.env.GEMINI_DECISION_API_KEY;
+    else process.env.GEMINI_DECISION_API_KEY = origKey;
+  }
+});
+
+test("work-state: bulk todowrite claims audit item #2 instead of skipping via ASK_MIN_GAP_MS", async () => {
+  const origFetch = globalThis.fetch;
+  const origKey = process.env.GEMINI_DECISION_API_KEY;
+  process.env.GEMINI_DECISION_API_KEY = "test-fake-key";
+  let fetchCalls = 0;
+  globalThis.fetch = async (_url, init) => {
+    fetchCalls++;
+    const body = JSON.parse(init.body);
+    const isSecond = String(body.input).includes("Second unverified task");
+    const answers = Object.fromEntries(
+      Object.keys(body.questions).map((k) => [k, { noul: isSecond ? 0.05 : 0.95 }]),
+    );
+    return { ok: true, status: 200, json: async () => ({ answers }) };
+  };
+  try {
+    const store = new Map();
+    const hooks = { session: {}, tool: [] };
+    const mockCtx = {
+      storage: { get: async (k) => store.get(k), set: async (k, v) => store.set(k, v) },
+      skill: { list: async () => ({ data: [] }) },
+      session: {
+        hook: async (name, fn) => { hooks.session[name] = fn; return { dispose() {} }; },
+        context: async () => [
+          {
+            time: { created: Date.now() },
+            content: [
+              {
+                type: "tool",
+                name: "read",
+                time: { completed: Date.now() },
+                state: { status: "completed", input: { path: "first.txt" }, content: [{ type: "text", text: "ok" }] },
+              },
+            ],
+          },
+        ],
+        get: async () => ({}),
+      },
+      tool: { hook: async (name, fn) => { hooks.tool.push({ name, fn }); return { dispose() {} }; } },
+    };
+    const dispose = await wsPlugin.setup(mockCtx);
+    const todoAfter = hooks.tool.filter((h) => h.name === "execute.after")[1].fn;
+    const ev = {
+      tool: "todowrite",
+      sessionID: "ses_bulk_claims",
+      status: "completed",
+      input: {
+        todos: [
+          { content: "First verified task. Position: done [skills: none]", status: "completed" },
+          { content: "Second unverified task. Position: pending [skills: none]", status: "completed" },
+        ],
+      },
+      result: { content: "Todos updated" },
+    };
+    await todoAfter(ev);
+    await dispose();
+    assert.ok(fetchCalls >= 2, `expected >= 2 fetch calls for 2 claimed items, got ${fetchCalls}`);
+    assert.ok(String(ev.result.content).includes("NOT complete"), `second failing claim should be rejected, got: ${ev.result.content}`);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origKey === undefined) delete process.env.GEMINI_DECISION_API_KEY;
+    else process.env.GEMINI_DECISION_API_KEY = origKey;
+  }
+});
+
+test("work-state: markLoaded handles skill input.name and execute calls record events without mutating result", async () => {
+  const store = new Map();
+  const hooks = { session: {}, tool: [] };
+  const mockCtx = {
+    storage: { get: async (k) => store.get(k), set: async (k, v) => store.set(k, v) },
+    skill: { list: async () => ({ data: [] }) },
+    session: {
+      hook: async (name, fn) => { hooks.session[name] = fn; return { dispose() {} }; },
+      context: async () => [],
+      get: async () => ({}),
+    },
+    tool: { hook: async (name, fn) => { hooks.tool.push({ name, fn }); return { dispose() {} }; } },
+  };
+  const dispose = await wsPlugin.setup(mockCtx);
+  const [toolAfter, todoAfter] = hooks.tool.filter((h) => h.name === "execute.after").map((h) => h.fn);
+  await todoAfter({
+    tool: "todowrite",
+    sessionID: "ses_exec_skill",
+    status: "completed",
+    input: { todos: [{ content: "Inspect page [skills: ui-test]", status: "in_progress" }] },
+    result: { content: "ok" },
+  });
+  await toolAfter({
+    tool: "skill",
+    sessionID: "ses_exec_skill",
+    status: "completed",
+    input: { name: "ui-test" },
+    result: { content: "loaded" },
+  });
+  const savedAfterSkill = store.get("ws/ses_exec_skill");
+  assert.ok(savedAfterSkill.loadedSkills?.includes("ui-test"), "markLoaded should accept input.name");
+  const loadCheck = savedAfterSkill.items[0].checks.find((c) => c.id === "ui-test:load");
+  assert.equal(loadCheck?.state, "met", "ui-test:load should turn met immediately on skill { name }");
+
+  const execEv = {
+    tool: "execute",
+    sessionID: "ses_exec_skill",
+    status: "completed",
+    input: { code: "await tabs()" },
+    result: { content: '{"tabs":1}' },
+  };
+  await toolAfter(execEv);
+  assert.equal(execEv.result.content, '{"tabs":1}', "execute result must NOT receive footer");
+  // Wait for any state mutation; events are in-memory on state, check via second toolAfter or persisted events
+  await todoAfter({
+    tool: "todowrite",
+    sessionID: "ses_exec_skill",
+    status: "completed",
+    input: { todos: [{ content: "Inspect page [skills: ui-test]", status: "in_progress" }] },
+    result: { content: "ok" },
+  });
+  const savedAfterExec = store.get("ws/ses_exec_skill");
+  assert.ok(savedAfterExec.events.some((e) => e.tool === "execute"), "execute call must be recorded in state.events");
+  await dispose();
+});
+
+test("work-state: context hook skips array-content <work-state> messages and extracts plain lastUser", async () => {
+  const store = new Map();
+  let ctxHook;
+  const mockCtx = {
+    storage: { get: async (k) => store.get(k), set: async (k, v) => store.set(k, v) },
+    skill: { list: async () => ({ data: [] }) },
+    session: {
+      hook: async (name, fn) => { if (name === "context") ctxHook = fn; return { dispose() {} }; },
+      context: async () => [],
+      get: async () => ({}),
+    },
+    tool: { hook: async () => ({ dispose() {} }) },
+  };
+  const dispose = await wsPlugin.setup(mockCtx);
+  const ev = {
+    sessionID: "ses_arr_ws",
+    messages: [
+      { id: "u1", role: "user", content: [{ type: "text", text: "Real user prompt" }] },
+      { role: "assistant", content: [{ type: "text", text: "Working..." }] },
+      { role: "user", content: [{ type: "text", text: "<work-state>\nBootstrap reminder\n</work-state>" }] },
+    ],
+  };
+  await ctxHook(ev);
+  const saved = store.get("ws/ses_arr_ws");
+  assert.equal(saved.lastUser, "Real user prompt", `lastUser should ignore array <work-state> and extract plain text, got: ${saved?.lastUser}`);
+  await dispose();
+});
+
+test("work-state: mergeTodos re-adding same skill tag after temporary drop does not reset gateKey/auditedAt", () => {
+  const st = {
+    items: [
+      {
+        text: "Audit module layout without tag",
+        status: "in_progress",
+        skills: ["testing"],
+        checks: [{ id: "testing:load", state: "met" }],
+        gateKey: "abc123",
+        auditedAt: 99999,
+        createdAt: 100,
+      },
+    ],
+    done: [],
+  };
+  ws.mergeTodos(st, [{ content: "Audit module layout without tag [skills: testing]", status: "in_progress" }]);
+  assert.equal(st.items[0].gateKey, "abc123");
+  assert.equal(st.items[0].auditedAt, 99999);
+});
+
+// ---------------------------------------------------------------------------
+// 2. follow-through.js tests
+// ---------------------------------------------------------------------------
+
+test("follow-through: nextStep parses markdown-fenced JSON", async () => {
+  const origFetch = globalThis.fetch;
+  const origKey = process.env.GEMINI_DECISION_API_KEY;
+  process.env.GEMINI_DECISION_API_KEY = "test-fake-key";
+  globalThis.fetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ answers: { left_open: { noul: 0.9 }, can_advance: { noul: 0.9 }, user_blocked: { noul: 0.05 } } }),
+  });
+  try {
+    let syntheticPayload = null;
+    let idleHook;
+    const mockCtx = {
+      rpc: () => ({ get: async () => null }),
+      session: {
+        hook: async (name, fn) => { if (name === "experimental.idle") idleHook = fn; return { dispose() {} }; },
+        context: async () => [
+          { type: "user", id: "u1", text: "Fix all bugs and run tests" },
+          { type: "assistant", id: "a1", finish: "stop", agent: "build", content: [{ type: "text", text: "I fixed one file; tests still need to run." }] },
+        ],
+        get: async () => ({ agent: "build", parentID: null }),
+        generate: async () => ({ text: '```json\n{"action":"continue","next_step":"Run npm test to verify the fix"}\n```' }),
+        synthetic: async (p) => { syntheticPayload = p; },
+      },
+    };
+    const dispose = await ftPlugin.setup(mockCtx);
+    await idleHook({ sessionID: "ses_ft_fence", background: undefined });
+    await dispose();
+    assert.ok(syntheticPayload && syntheticPayload.text.includes("Run npm test"), `expected continuation on fenced JSON, got: ${JSON.stringify(syntheticPayload)}`);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origKey === undefined) delete process.env.GEMINI_DECISION_API_KEY;
+    else process.env.GEMINI_DECISION_API_KEY = origKey;
+  }
+});
+
+test("follow-through: shouldContinue redacts secrets and returns immediately if signal already aborted on 429", async () => {
+  const origFetch = globalThis.fetch;
+  const origKey = process.env.GEMINI_DECISION_API_KEY;
+  process.env.GEMINI_DECISION_API_KEY = "test-fake-key";
+  let sentBody = "";
+  const ac = new AbortController();
+  globalThis.fetch = async (_url, init) => {
+    sentBody = init.body;
+    ac.abort();
+    return { ok: false, status: 429, json: async () => ({}) };
+  };
+  try {
+    const start = Date.now();
+    const res = await shouldContinue(
+      { text: "Use token vcp_1234567890abcdef1234 and Bearer secretTokenValue12345" },
+      { content: [{ type: "text", text: "password=superSecretPass123" }] },
+      [],
+      ac.signal,
+      "ses_ft_abort",
+    );
+    const elapsed = Date.now() - start;
+    assert.equal(res, null);
+    assert.ok(elapsed < 1000, `429 sleep should abort immediately when signal is aborted, took ${elapsed}ms`);
+    assert.ok(!sentBody.includes("vcp_1234567890"), "user vcp token must be redacted");
+    assert.ok(!sentBody.includes("secretTokenValue12345"), "Bearer token must be redacted");
+    assert.ok(!sentBody.includes("superSecretPass123"), "password must be redacted");
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origKey === undefined) delete process.env.GEMINI_DECISION_API_KEY;
+    else process.env.GEMINI_DECISION_API_KEY = origKey;
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 3. skill-router/index.js & temporal-context.js tests
+// ---------------------------------------------------------------------------
+
+test("skill-router: returns dispose callback and ignores 1-message drop as false compaction", async () => {
+  let disposed = false;
+  let ctxHook;
+  const mockCtx = {
+    session: {
+      hook: async (_name, fn) => {
+        ctxHook = fn;
+        return { dispose() { disposed = true; } };
+      },
+    },
+  };
+  const dispose = await srPlugin.setup(mockCtx);
+  assert.equal(typeof dispose, "function", "skill-router setup must return a dispose function");
+
+  const ev1 = {
+    sessionID: "ses_sr_1drop",
+    system: [],
+    messages: [
+      { role: "user", content: "hi" },
+      { role: "assistant", content: [{ type: "tool-call", name: "skill", input: { id: "testing" } }] },
+      { role: "user", content: "continue" },
+      { role: "assistant", content: "working" },
+      { role: "user", content: "<work-state>temp</work-state>" },
+    ],
+  };
+  ctxHook(ev1);
+  // 1-message drop (5 -> 4) must NOT trigger compaction
+  const ev2 = {
+    sessionID: "ses_sr_1drop",
+    system: [],
+    messages: ev1.messages.slice(0, 4),
+  };
+  ctxHook(ev2);
+  assert.ok(!ev2.system.some((p) => p.text.includes("## After compaction")), "1-message drop must not trigger false compaction");
+
+  // Real compaction drop (5 -> 1) MUST trigger compaction
+  const ev3 = {
+    sessionID: "ses_sr_1drop",
+    system: [],
+    messages: [{ role: "user", content: "compacted summary" }],
+  };
+  ctxHook(ev3);
+  assert.ok(ev3.system.some((p) => p.text.includes("## After compaction") && p.text.includes("testing")), "real drop must trigger after-compaction");
+
+  await dispose();
+  assert.equal(disposed, true, "dispose must call hook.dispose()");
+});
+
+test("temporal-context & session-start: respect SHAN_TIMEZONE override instead of hardcoded timezone", async () => {
+  const prevTz = process.env.SHAN_TIMEZONE;
+  process.env.SHAN_TIMEZONE = "UTC";
+  try {
+    let ctxHook;
+    const dispose = await tcPlugin.setup({
+      session: { hook: async (_n, fn) => { ctxHook = fn; return { dispose() {} }; } },
+    });
+    const ev = { sessionID: "ses_tz", system: [] };
+    await ctxHook(ev);
+    await dispose();
+    assert.ok(ev.system[0].text.includes("(UTC)"), `temporal-context should reflect timezone, got: ${ev.system[0].text}`);
+
+    const r = runHook("session-start.mjs", { conversationId: "tz-test" }, { SHAN_TIMEZONE: "UTC" });
+    assert.equal(r.status, 0);
+    const parsed = JSON.parse(r.out);
+    assert.ok(parsed.injectSteps[0].systemMessage.systemMessage.includes("(UTC)"));
+  } finally {
+    if (prevTz === undefined) delete process.env.SHAN_TIMEZONE;
+    else process.env.SHAN_TIMEZONE = prevTz;
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 4. Antigravity hooks tests (work-state-hook, follow-through-hook, hooks.json)
+// ---------------------------------------------------------------------------
+
+test("work-state-hook: parses JSON-stringified update_steps args, scopes skills to current turn, and deduplicates PreInvocation injections", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "ws-hook-test-"));
+  try {
+    const txPath = join(tmp, "transcript.jsonl");
+    const lines = [
+      // Turn 1: loaded docs-writing (which has authored gate:)
+      JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "Write docs" }),
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        source: "MODEL",
+        content: "Reading skill",
+        toolCalls: [{ name: "read_file", args: { Path: JSON.stringify(join(AGY_DIR, "skills", "docs-writing", "SKILL.md")) } }],
+      }),
+      // Turn 2: unrelated task with JSON-stringified update_steps args (real agy format)
+      JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "Fix a bug" }),
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        source: "MODEL",
+        content: "Updating steps",
+        toolCalls: [
+          {
+            name: "update_steps",
+            args: {
+              steps: JSON.stringify([
+                { status: "in_progress", title: "Fix bug without docs skill" },
+                { status: "pending", title: "Verify fix" },
+              ]),
+            },
+          },
+        ],
+      }),
+      JSON.stringify({ type: "GENERIC", source: "MODEL", content: "Command exited with code 0.\nAll tests passed." }),
+    ];
+    writeFileSync(txPath, lines.join("\n") + "\n", "utf8");
+
+    const r1 = runHook(
+      "work-state-hook.mjs",
+      { conversationId: "cid-json-steps", hookEventName: "PreInvocation", transcriptPath: txPath },
+      { PLUGIN_DATA: tmp, GEMINI_DECISION_API_KEY: "" },
+    );
+    assert.equal(r1.status, 0);
+    const st = JSON.parse(readFileSync(join(tmp, "work-state-cid-json-steps.json"), "utf8"));
+    assert.equal(st.steps.length, 2, `should parse stringified steps from transcript, got: ${JSON.stringify(st.steps)}`);
+    assert.equal(st.steps[0].title, "Fix bug without docs skill");
+    assert.ok(
+      !st.loadedSkills.includes("docs-writing"),
+      `turn-1 docs-writing must not leak into turn 2 loadedSkills, got: ${JSON.stringify(st.loadedSkills)}`,
+    );
+
+    // Pre-seed cached unmet gate and verify PreInvocation injects ONCE, not twice in a row
+    st.audited["Fix bug without docs skill"] = { at: Date.now(), unmet: ["missing proof"] };
+    writeFileSync(join(tmp, "work-state-cid-json-steps.json"), JSON.stringify(st), "utf8");
+
+    const p1 = runHook(
+      "work-state-hook.mjs",
+      { conversationId: "cid-json-steps", hookEventName: "PreInvocation", transcriptPath: txPath },
+      { PLUGIN_DATA: tmp, GEMINI_DECISION_API_KEY: "" },
+    );
+    const p2 = runHook(
+      "work-state-hook.mjs",
+      { conversationId: "cid-json-steps", hookEventName: "PreInvocation", transcriptPath: txPath },
+      { PLUGIN_DATA: tmp, GEMINI_DECISION_API_KEY: "" },
+    );
+    assert.ok(JSON.parse(p1.out).injectSteps?.length === 1, `first PreInvocation should inject reminder, got: ${p1.out}`);
+    assert.equal(p2.out, "{}", `second PreInvocation with same cached audit must NOT duplicate permanent systemMessage, got: ${p2.out}`);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("follow-through-hook: ignores GENERIC tool outputs and stops scanning at USER_INPUT boundary", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "ft-hook-test-"));
+  try {
+    const txPath = join(tmp, "transcript.jsonl");
+    const lines = [
+      JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "Earlier turn" }),
+      JSON.stringify({ type: "PLANNER_RESPONSE", source: "MODEL", content: "Old reply that left open items" }),
+      JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "Current turn" }),
+      JSON.stringify({ type: "PLANNER_RESPONSE", source: "MODEL", content: "" }),
+      JSON.stringify({ type: "GENERIC", source: "MODEL", content: "Command exited with code 0.\nRaw tool stdout" }),
+    ];
+    writeFileSync(txPath, lines.join("\n") + "\n", "utf8");
+
+    // Because current turn has NO non-empty PLANNER_RESPONSE text (only empty + GENERIC tool output),
+    // follow-through-hook must NOT grab the GENERIC tool output or the previous turn's reply!
+    // Even if we set an invalid API URL or empty key, check it skips with allow without calling decisions.
+    const r = runHook(
+      "follow-through-hook.mjs",
+      {
+        conversationId: "cid-ft-generic",
+        hookEventName: "Stop",
+        continuationActive: false,
+        fullyIdle: true,
+        terminationReason: "NO_TOOL_CALL",
+        lastUserInput: "Current turn",
+        transcriptPath: txPath,
+      },
+      { PLUGIN_DATA: tmp, GEMINI_DECISION_API_KEY: "dummy-key-should-not-be-used" },
+    );
+    assert.equal(r.status, 0);
+    assert.equal(JSON.parse(r.out).decision, "allow");
+    const ftLog = readFileSync(join(tmpdir(), "agy-follow-through.log"), "utf8").trim().split(/\r?\n/).slice(-5).join("\n");
+    assert.ok(ftLog.includes("cid=cid-ft-g skip=no-reply"), `expected skip=no-reply instead of judging GENERIC/old turn, log:\n${ftLog}`);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("hooks.json: hook timeouts exceed worst-case askDecisions budget", () => {
+  const hooksCfg = JSON.parse(readFileSync(join(AGY_DIR, "hooks.json"), "utf8"));
+  const preTimeout = hooksCfg["shan-work-state"].PreInvocation[0].timeout;
+  const stopTimeout = hooksCfg["shan-follow-through"].Stop[0].timeout;
+  const wsCode = readFileSync(join(HOOKS_DIR, "work-state-hook.mjs"), "utf8");
+  const ftCode = readFileSync(join(HOOKS_DIR, "follow-through-hook.mjs"), "utf8");
+  const commonCode = readFileSync(join(HOOKS_DIR, "common.mjs"), "utf8");
+  // common.mjs must enforce a total deadline budget <= timeoutMs (so hook timeout > timeoutMs + margin)
+  assert.ok(commonCode.includes("deadline"), "common.mjs askDecisions must bound total retry time with a deadline");
+  assert.ok(preTimeout >= 15 && stopTimeout >= 20);
+  assert.ok(wsCode.includes("askDecisions") && ftCode.includes("askDecisions"));
+});
+
+// ---------------------------------------------------------------------------
+// 5. shan-harness.mjs CLI tests
+// ---------------------------------------------------------------------------
+
+test("shan-harness CLI: parseArgs rejects missing flag values and installOpenCode prunes stale managed files", () => {
+  // 1. Missing value for --dest followed by --dry-run must error (not silently write to default ~/.config/opencode)
+  const badRes = spawnSync(process.execPath, [CLI_PATH, "install", "--dest", "--dry-run"], { encoding: "utf8" });
+  assert.notEqual(badRes.status, 0, "missing value for --dest must exit non-zero");
+
+  // 2. installOpenCode prunes stale plugins & skills while preserving .secrets/
+  const tmpDest = mkdtempSync(join(tmpdir(), "shan-install-test-"));
+  try {
+    mkdirSync(join(tmpDest, "plugins"), { recursive: true });
+    mkdirSync(join(tmpDest, "skills", "obsolete-skill"), { recursive: true });
+    mkdirSync(join(tmpDest, ".secrets"), { recursive: true });
+    writeFileSync(join(tmpDest, "plugins", "stale-plugin.js"), "// stale", "utf8");
+    writeFileSync(join(tmpDest, "skills", "obsolete-skill", "SKILL.md"), "# stale", "utf8");
+    writeFileSync(join(tmpDest, ".secrets", "gemini-decision-key"), "keep-me", "utf8");
+
+    const inst = spawnSync(
+      process.execPath,
+      [CLI_PATH, "install", "--target", "opencode", "--dest", tmpDest, "--no-backup", "--skip-mcp"],
+      { encoding: "utf8" },
+    );
+    assert.equal(inst.status, 0, inst.stderr || inst.stdout);
+    assert.equal(existsSync(join(tmpDest, "plugins", "stale-plugin.js")), false, "stale plugin must be pruned");
+    assert.equal(existsSync(join(tmpDest, "skills", "obsolete-skill", "SKILL.md")), false, "stale skill must be pruned");
+    assert.equal(readFileSync(join(tmpDest, ".secrets", "gemini-decision-key"), "utf8"), "keep-me", ".secrets must be preserved");
+  } finally {
+    rmSync(tmpDest, { recursive: true, force: true });
+  }
+});
+
+test("shan-harness CLI: resolveAgentsSource does not hardcode ../Girder/AGENTS.md", () => {
+  const src = readFileSync(CLI_PATH, "utf8");
+  assert.ok(!src.includes('"Girder"'), "shan-harness.mjs must not hardcode machine-specific Girder path");
+});

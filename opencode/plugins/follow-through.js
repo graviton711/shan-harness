@@ -73,8 +73,16 @@ function decisionKey() {
   }
 }
 
+function redactSecrets(text) {
+  return String(text ?? "")
+    .replace(/\b(?:vcp|ghp|gho|ghu|ghs|ghr|glpat|xox[baprs])_[A-Za-z0-9_-]{12,}\b/g, "[REDACTED]")
+    .replace(/\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|AQ\.[A-Za-z0-9._-]{20,})\b/g, "[REDACTED]")
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, "$1[REDACTED]")
+    .replace(/(\b(?:token|api[_-]?key|password|secret)\b\s*[:=]\s*["']?)([^\s"',;}{]{8,})(["']?)/gi, "$1[REDACTED]$3")
+}
+
 function clip(text, max) {
-  const value = typeof text === "string" ? text : ""
+  const value = redactSecrets(typeof text === "string" ? text : "")
   return value.length > max ? value.slice(0, max) + "\n…[truncated]" : value
 }
 
@@ -124,9 +132,17 @@ export async function shouldContinue(user, last, tools, signal, label = "?") {
       })
       if (response.status !== 429 || attempt === 1) break
       trace(`[${String(label).slice(0, 13)}] decisions http 429, retrying in 7s`)
+      if (signal?.aborted) throw new Error("aborted")
       await new Promise((resolve, reject) => {
-        const timer = setTimeout(resolve, 7_000)
-        signal?.addEventListener("abort", () => { clearTimeout(timer); reject(new Error("aborted")) }, { once: true })
+        const onAbort = () => {
+          clearTimeout(timer)
+          reject(new Error("aborted"))
+        }
+        const timer = setTimeout(() => {
+          signal?.removeEventListener("abort", onAbort)
+          resolve()
+        }, 7_000)
+        signal?.addEventListener("abort", onAbort, { once: true })
       })
     }
     if (!response.ok) {
@@ -171,7 +187,9 @@ function findCandidate(history) {
 
 function nextStep(response) {
   try {
-    const decoded = JSON.parse(response.text.trim())
+    const raw = String(response?.text ?? "").trim()
+    const unfenced = raw.replace(/^```(?:json)?\s*\r?\n?/i, "").replace(/\r?\n?```\s*$/, "").trim()
+    const decoded = JSON.parse(unfenced)
     if (decoded?.action !== "continue" || typeof decoded.next_step !== "string") return
     const step = decoded.next_step.trim()
     if (step && step.length <= 600 && !/[\r\n]/u.test(step)) return step
@@ -193,7 +211,7 @@ export default {
 
     const idle = await ctx.session.hook("experimental.idle", async ({ sessionID, background }) => {
       if (inProgress.has(sessionID) ||
-          background.some((job) => job.sessionID === sessionID && job.kind !== "shell")) return
+          background?.some((job) => job.sessionID === sessionID && job.kind !== "shell")) return
 
       const controller = new AbortController()
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(REVIEW_TIMEOUT_MS)])

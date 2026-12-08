@@ -12,7 +12,8 @@
   "scripts": {
     "pack-harness": "node ./bin/shan-harness.mjs pack",
     "install-harness": "node ./bin/shan-harness.mjs install --target both",
-    "doctor": "node ./bin/shan-harness.mjs doctor"
+    "doctor": "node ./bin/shan-harness.mjs doctor",
+    "test": "node --test test/harness.test.mjs"
   },
   "files": [
     "bin/",

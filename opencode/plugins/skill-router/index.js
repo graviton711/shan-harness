@@ -23,7 +23,6 @@
 // id: `[sid] hook <name>`, `[sid] state ...`, `[sid] skill <id> at=<i>`,
 // `[sid] inject`. Absence of `nudge` lines is expected from this version.
 import { appendFileSync } from "node:fs";
-import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -90,38 +89,6 @@ const collectSkillCalls = (messages) => {
   return found;
 };
 
-const isTodoCall = (node) => {
-  if (!node || typeof node !== "object" || Array.isArray(node)) return false;
-  if (isToolResultPart(node)) return false;
-  for (const field of ["name", "toolName", "tool"]) {
-    if (typeof node[field] === "string" && /^todowrite$/i.test(node[field])) return true;
-  }
-  return false;
-};
-
-const latestTodoList = (messages) => {
-  let found;
-  for (const m of messages) {
-    const stack = [m];
-    while (stack.length) {
-      const node = stack.pop();
-      if (!node || typeof node !== "object") continue;
-      if (Array.isArray(node)) { stack.push(...node); continue; }
-      if (isTodoCall(node)) {
-        const payload = node.input ?? node.args ?? node.arguments ?? node.state?.input;
-        if (payload && Array.isArray(payload.todos) && payload.todos.length) found = payload.todos;
-      }
-      stack.push(...Object.values(node));
-    }
-  }
-  return found;
-};
-
-const clip = (value, max) => {
-  const s = typeof value === "string" ? value : "";
-  return s.length > max ? s.slice(0, max - 1) + "…" : s;
-};
-
 const assistantTurnsAfter = (messages, index) =>
   messages.filter((m, i) => i > index && m && m.role === "assistant").length;
 
@@ -137,7 +104,10 @@ const lastUserIndex = (messages) => {
 const states = new Map();
 const stateFor = (id) => {
   const key = String(id || "global");
-  if (!states.has(key)) states.set(key, { announced: false, skills: new Map(), lastSeen: 0, remind: false });
+  if (!states.has(key)) {
+    states.set(key, { announced: false, skills: new Map(), lastSeen: 0, remind: false });
+    if (states.size > 64) states.delete(states.keys().next().value);
+  }
   return states.get(key);
 };
 
@@ -153,10 +123,11 @@ export default {
         const st = stateFor(event.sessionID);
         const t = tag(event.sessionID);
 
-        // A drop in transcript length on a normal context call means a
-        // compaction collapsed the transcript. Remind once on this request
-        // which skills were used in the window that just compacted.
-        if (messages.length > 0 && st.lastSeen > 0 && messages.length < st.lastSeen) {
+        // A meaningful drop in transcript length on a normal context call means a
+        // compaction collapsed the transcript (ignore 1-2 message transient drops).
+        // Remind once on this request which skills were used in the window that just compacted.
+        const dropped = st.lastSeen - messages.length;
+        if (messages.length > 0 && st.lastSeen >= 3 && (dropped >= 3 || (dropped >= 2 && messages.length <= Math.floor(st.lastSeen * 0.6)))) {
           st.remind = true;
           st.lastSeen = messages.length;
         } else if (messages.length > st.lastSeen) {
@@ -217,11 +188,17 @@ export default {
       }
     };
 
+    let registration = null;
     try {
-      await ctx.session.hook("context", (event) => inject(event, "context"));
+      registration = await ctx.session.hook("context", (event) => inject(event, "context"));
       log("hook context");
     } catch (err) {
       log(`hook-fail context ${String(err).slice(0, 120)}`);
     }
+    return async () => {
+      try {
+        await registration?.dispose?.();
+      } catch {}
+    };
   },
 };

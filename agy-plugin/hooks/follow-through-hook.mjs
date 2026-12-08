@@ -30,12 +30,16 @@ const QUESTIONS = {
 };
 
 function isModelEntry(e) {
+  if (!e || typeof e !== "object") return false;
+  if (e.type === "GENERIC" || e.type === "USER_INPUT" || e.type === "SYSTEM_MESSAGE" || e.type === "ERROR_MESSAGE") {
+    return false;
+  }
   return (
-    e?.type === "PLANNER_RESPONSE" ||
-    e?.source === "MODEL" ||
-    e?.role === "assistant" ||
-    e?.type === "assistant" ||
-    e?.author === "model"
+    e.type === "PLANNER_RESPONSE" ||
+    e.role === "assistant" ||
+    e.type === "assistant" ||
+    e.author === "model" ||
+    (!e.type && e.source === "MODEL")
   );
 }
 
@@ -65,6 +69,7 @@ function entryText(e) {
 function lastAssistantText(entries) {
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
+    if (e?.type === "USER_INPUT" || e?.role === "user") break;
     if (!isModelEntry(e)) continue;
     const txt = entryText(e);
     if (txt) return txt;
@@ -129,7 +134,7 @@ async function run() {
     listed || "- none",
   ].join("\n");
 
-  const res = await askDecisions(digest, QUESTIONS, 10_000);
+  const res = await askDecisions(digest, QUESTIONS, 14_000);
   if (!res.ok) {
     trace("follow-through", `cid=${cid} skip=${res.reason}`);
     process.stdout.write(JSON.stringify({ decision: "allow" }));

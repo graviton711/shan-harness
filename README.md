@@ -29,9 +29,10 @@ agy plugin install ./agy-plugin
 
 ## Commands
 
-- `pack [--agents <path>]` — snapshots `~/.config/opencode` (excluding `.secrets/`, archives, and machine-specific paths) and `AGENTS.md` into `opencode/`, then rebuilds `agy-plugin/rules/AGENTS.md` and flattens nested skills into `agy-plugin/skills/`.
-- `install [--target opencode|agy|both] [--project <dir>] [--dry-run] [--no-backup] [--skip-mcp]` — installs into `~/.config/opencode` and/or `agy` (`agy plugin install`, falling back to `~/.gemini/config/plugins/shan-harness`), and ensures `@opencode/browse` MCP is installed and wired into `opencode.json` + `agy-plugin/mcp_config.json`. Backs up overwritten files by default and never touches `.secrets/`.
-- `doctor` — checks installed files, plugin JS syntax, secret key presence (without printing values), and runs `agy plugin validate` if `agy` is installed.
+- `pack [--source <opencode-dir>] [--agents <path>]` — snapshots `~/.config/opencode` (excluding `.secrets/`, archives, and machine-specific paths) and `AGENTS.md` (prioritizing `<source>/AGENTS.md`) into `opencode/`, then rebuilds `agy-plugin/rules/AGENTS.md` and flattens nested skills into `agy-plugin/skills/`.
+- `install [--target opencode|agy|both] [--dest <opencode-dir>] [--project <dir>] [--dry-run] [--no-backup] [--skip-mcp]` — installs into `~/.config/opencode` and/or `agy` (`agy plugin install`, falling back to in-place sync when `agy` holds a directory lock or copying to `~/.gemini/config/plugins/shan-harness`), prunes stale managed files in `plugins/` and `skills/`, and ensures `@opencode/browse` MCP is installed and wired unless `--skip-mcp` is set. Backs up overwritten/removed files by default and never touches `.secrets/`.
+- `doctor` — checks installed files, plugin JS syntax, secret key presence across OpenCode and Antigravity `.secrets/` paths (without printing values), and runs `agy plugin validate` if `agy` is installed.
+- `npm test` — runs the zero-dependency regression suite (`test/harness.test.mjs`) covering OpenCode plugins, Antigravity hooks, and the CLI.
 
 ## OpenCode vs Antigravity (`agy`) plugin mapping
 
@@ -45,4 +46,4 @@ agy plugin install ./agy-plugin
 
 ## Secrets
 
-Secrets are never packed into the repo. On a new machine, set `GEMINI_DECISION_API_KEY` (or create `~/.config/opencode/.secrets/gemini-decision-key`) for `follow-through` and `work-state` audits; both fail open if the key is absent.
+Secrets are never packed into the repo. On a new machine, set `GEMINI_DECISION_API_KEY` (or create `~/.config/opencode/.secrets/gemini-decision-key` or `~/.gemini/config/.secrets/gemini-decision-key`) for `follow-through` and `work-state` audits; both fail open if the key is absent. Set `SHAN_TIMEZONE` to override the system timezone used for the injected `## Date` header.

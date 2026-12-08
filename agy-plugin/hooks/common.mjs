@@ -1,4 +1,16 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -49,21 +61,30 @@ export function decisionKey() {
   return "";
 }
 
+export function resolveTimeZone() {
+  return process.env.SHAN_TIMEZONE || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+}
+
 export async function askDecisions(input, questions, timeoutMs = 8000) {
   const key = decisionKey();
   if (!key) return { ok: false, reason: "no-key" };
   const payload = JSON.stringify({ model: DECISION_MODEL, input, questions });
+  const deadline = Date.now() + timeoutMs;
   try {
     let res;
     for (let attempt = 0; attempt < 2; attempt++) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 500) return { ok: false, reason: "timeout-budget" };
       res = await fetch(DECISION_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": key },
         body: payload,
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(remaining),
       });
       if (res.status !== 429 || attempt === 1) break;
-      await new Promise((r) => setTimeout(r, 6000));
+      const waitMs = Math.min(4000, deadline - Date.now() - 1500);
+      if (waitMs <= 0) break;
+      await new Promise((r) => setTimeout(r, waitMs));
     }
     if (!res.ok) return { ok: false, reason: `http-${res.status}` };
     const body = await res.json();
@@ -89,16 +110,37 @@ export function loadJson(filePath, fallback) {
 }
 
 export function saveJson(filePath, value) {
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   try {
     mkdirSync(dirname(filePath), { recursive: true });
-    writeFileSync(filePath, JSON.stringify(value, null, 2), "utf8");
-  } catch {}
+    writeFileSync(tmpPath, JSON.stringify(value, null, 2), "utf8");
+    renameSync(tmpPath, filePath);
+  } catch {
+    try {
+      unlinkSync(tmpPath);
+    } catch {}
+  }
 }
 
-export function readTranscript(transcriptPath, maxLines = 400) {
+export function readTranscript(transcriptPath, maxLines = 400, maxBytes = 512 * 1024) {
   if (!transcriptPath || !existsSync(transcriptPath)) return [];
   try {
-    const raw = readFileSync(transcriptPath, "utf8");
+    const size = statSync(transcriptPath).size;
+    let raw;
+    if (size <= maxBytes) {
+      raw = readFileSync(transcriptPath, "utf8");
+    } else {
+      const fd = openSync(transcriptPath, "r");
+      try {
+        const buf = Buffer.alloc(maxBytes);
+        const bytesRead = readSync(fd, buf, 0, maxBytes, size - maxBytes);
+        raw = buf.toString("utf8", 0, bytesRead);
+        const firstNl = raw.indexOf("\n");
+        if (firstNl !== -1) raw = raw.slice(firstNl + 1);
+      } finally {
+        closeSync(fd);
+      }
+    }
     const lines = raw.split(/\r?\n/).filter(Boolean).slice(-maxLines);
     const entries = [];
     for (const line of lines) {

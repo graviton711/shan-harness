@@ -17,7 +17,7 @@ const stateFile = join(dataDir(), `work-state-${cid}.json`);
 
 function authoredGate(skillId) {
   const root = process.env.PLUGIN_ROOT;
-  if (!root || !skillId) return [];
+  if (!root || !skillId || !/^[a-z0-9][a-z0-9._-]*$/i.test(skillId) || skillId.includes("..")) return [];
   const file = join(root, "skills", skillId, "SKILL.md");
   if (!existsSync(file)) return [];
   try {
@@ -63,14 +63,34 @@ function parseSkills(title) {
     .slice(0, 5);
 }
 
+function parseStepsArg(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    } catch {}
+  }
+  return null;
+}
+
+function currentTurnSlice(entries) {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i]?.type === "USER_INPUT" || entries[i]?.role === "user") {
+      return entries.slice(i + 1);
+    }
+  }
+  return entries;
+}
+
 function extractStepsFromTranscript(entries) {
   let latest = null;
   for (const entry of entries) {
     const calls = entry?.toolCalls || entry?.tool_calls || (entry?.toolCall ? [entry.toolCall] : []);
     for (const tc of Array.isArray(calls) ? calls : []) {
-      if (tc?.name === "update_steps" && Array.isArray(tc?.args?.steps)) {
-        latest = tc.args.steps;
-      }
+      if (tc?.name !== "update_steps") continue;
+      const steps = parseStepsArg(tc?.args?.steps);
+      if (steps) latest = steps;
     }
   }
   return latest;
@@ -78,7 +98,7 @@ function extractStepsFromTranscript(entries) {
 
 function extractLoadedSkills(entries) {
   const skills = new Set();
-  for (const entry of entries) {
+  for (const entry of currentTurnSlice(entries)) {
     const calls = entry?.toolCalls || entry?.tool_calls || (entry?.toolCall ? [entry.toolCall] : []);
     for (const tc of Array.isArray(calls) ? calls : []) {
       if (tc?.name !== "read_file") continue;
@@ -93,14 +113,19 @@ function extractLoadedSkills(entries) {
 
 function summarizeTranscriptTools(entries) {
   const lines = [];
-  for (const entry of entries.slice(-60)) {
+  for (const entry of entries.slice(-80)) {
+    if (entry?.type === "GENERIC" && typeof entry.content === "string" && entry.content.trim()) {
+      const cleaned = entry.content.replace(/^(?:Created At|Completed At):[^\r\n]*\r?\n?/gim, "").trim();
+      if (cleaned) lines.push(`  out: ${clip(cleaned, 240)}`);
+      continue;
+    }
     const calls = entry?.toolCalls || entry?.tool_calls || (entry?.toolCall ? [entry.toolCall] : []);
     for (const tc of Array.isArray(calls) ? calls : []) {
       if (!tc?.name || tc.name === "update_steps") continue;
       lines.push(`- ${tc.name} ${clip(tc.args ?? {}, 180)}`);
     }
   }
-  return lines.slice(-40).join("\n");
+  return lines.slice(-60).join("\n");
 }
 
 function activeStep(steps) {
@@ -117,8 +142,8 @@ async function run() {
   const state = loadJson(stateFile, { steps: [], audited: {}, cooldownUntil: 0 });
 
   if (event === "PostToolUse") {
-    const steps = payload.toolCall?.args?.steps;
-    if (Array.isArray(steps)) {
+    const steps = parseStepsArg(payload.toolCall?.args?.steps);
+    if (steps) {
       state.steps = steps.map((s) => ({ title: String(s.title || ""), status: String(s.status || "pending") }));
       saveJson(stateFile, state);
       trace("work-state", `cid=${cid.slice(0, 8)} post-steps count=${state.steps.length}`);
@@ -135,9 +160,8 @@ async function run() {
   }
 
   const cur = activeStep(state.steps);
-  const loadedFromTranscript = extractLoadedSkills(entries);
-  const mergedLoaded = [...new Set([...(Array.isArray(state.loadedSkills) ? state.loadedSkills : []), ...loadedFromTranscript])];
-  state.loadedSkills = mergedLoaded;
+  const loadedFromTurn = extractLoadedSkills(entries);
+  state.loadedSkills = loadedFromTurn;
 
   if (!cur) {
     saveJson(stateFile, state);
@@ -146,8 +170,10 @@ async function run() {
   }
 
   const index = state.steps.indexOf(cur) + 1;
-  const tagged = parseSkills(cur.title).filter((id) => id !== "none");
-  const bound = [...new Set([...tagged, ...mergedLoaded])];
+  const parsed = parseSkills(cur.title);
+  const explicitNone = parsed.includes("none");
+  const tagged = parsed.filter((id) => id !== "none");
+  const bound = explicitNone ? [] : [...new Set([...tagged, ...loadedFromTurn])];
   const authored = bound.flatMap((id) => authoredGate(id));
 
   // Periodic audit of authored gate lines (every >= 30s if not on cooldown)
@@ -174,7 +200,7 @@ async function run() {
         },
       ]),
     );
-    const res = await askDecisions(digest, questions, 6000);
+    const res = await askDecisions(digest, questions, 9000);
     if (!res.ok) {
       if (res.reason === "http-429" || res.reason.startsWith("http-5")) {
         state.cooldownUntil = now + 30_000;
@@ -187,24 +213,35 @@ async function run() {
         if (score <= 0.3) unmet.push(text);
       });
       state.audited[key] = { at: now, unmet };
+      cached.at = now;
       cached.unmet = unmet;
       trace("work-state", `cid=${cid.slice(0, 8)} audit authored=${authored.length} unmet=${unmet.length}`);
     }
   }
 
-  saveJson(stateFile, state);
-
-  // Only inject on concrete unmet authored gate lines; never spam on unaudited items
+  // Only inject once per audit verdict; PreInvocation systemMessage steps persist
+  // in Antigravity's trajectory, so repeating on every invocation causes trajectory bloat.
   if (cached.unmet && cached.unmet.length > 0) {
-    const msg = `<work-state>Step ${index}/${state.steps.length} · unmet gate: ${clip(cached.unmet[0], 220)}. Verify with tool calls (do not restate this).</work-state>`;
-    process.stdout.write(
-      JSON.stringify({
-        injectSteps: [{ systemMessage: { systemMessage: msg } }],
-      }),
-    );
-    return;
+    const unmetLine = cached.unmet[0];
+    const alreadyInjected =
+      state.lastInjected &&
+      state.lastInjected.key === key &&
+      state.lastInjected.unmet === unmetLine &&
+      state.lastInjected.at === cached.at;
+    if (!alreadyInjected) {
+      state.lastInjected = { key, unmet: unmetLine, at: cached.at };
+      saveJson(stateFile, state);
+      const msg = `<work-state>Step ${index}/${state.steps.length} · unmet gate: ${clip(unmetLine, 220)}. Verify with tool calls (do not restate this).</work-state>`;
+      process.stdout.write(
+        JSON.stringify({
+          injectSteps: [{ systemMessage: { systemMessage: msg } }],
+        }),
+      );
+      return;
+    }
   }
 
+  saveJson(stateFile, state);
   process.stdout.write("{}");
 }
 

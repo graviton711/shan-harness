@@ -4,13 +4,14 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
+  rmdirSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -22,23 +23,47 @@ const DEFAULT_AGY_PLUGINS_DIR = join(homedir(), ".gemini", "config", "plugins");
 const OPENCODE_DIRS = ["plugins", "agents", "commands", "references", "docs"];
 const SHARED_SKILLS = join(AGY_BUNDLE, "skills");
 
+const VALUE_FLAGS = new Set(["source", "agents", "target", "dest", "project"]);
+const BOOL_FLAGS = new Set(["dry-run", "no-backup", "skip-mcp", "help"]);
+
 function parseArgs(argv) {
   const args = argv.slice(2);
-  const cmd = args[0] && !args[0].startsWith("-") ? args.shift() : "help";
+  let cmd = null;
   const opts = {};
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (!a.startsWith("--")) continue;
+    if (!a.startsWith("-")) {
+      if (!cmd) cmd = a;
+      continue;
+    }
+    if (a === "-h" || a === "--help") {
+      opts.help = true;
+      continue;
+    }
+    if (!a.startsWith("--")) {
+      throw new Error(`Unknown option: ${a}`);
+    }
     const eq = a.indexOf("=");
-    if (eq !== -1) {
-      opts[a.slice(2, eq)] = a.slice(eq + 1);
-    } else if (args[i + 1] && !args[i + 1].startsWith("--")) {
-      opts[a.slice(2)] = args[++i];
+    const key = eq !== -1 ? a.slice(2, eq) : a.slice(2);
+    if (VALUE_FLAGS.has(key)) {
+      if (eq !== -1) {
+        const val = a.slice(eq + 1);
+        if (!val) throw new Error(`Missing value for --${key}`);
+        opts[key] = val;
+      } else {
+        const next = args[i + 1];
+        if (!next || next.startsWith("-")) {
+          throw new Error(`Missing value for --${key}`);
+        }
+        opts[key] = args[++i];
+      }
+    } else if (BOOL_FLAGS.has(key)) {
+      opts[key] = eq !== -1 ? a.slice(eq + 1) !== "false" : true;
     } else {
-      opts[a.slice(2)] = true;
+      throw new Error(`Unknown option: --${key}`);
     }
   }
-  return { cmd, opts };
+  return { cmd: opts.help || !cmd ? "help" : cmd, opts };
 }
 
 function commandExists(name) {
@@ -80,8 +105,8 @@ function sanitizeOpencodeConfig(rawText) {
     };
   }
   const serialized = JSON.stringify(cfg, null, 4)
-    .replaceAll(escapedHome, "{{HOME}}")
-    .replaceAll(home, "{{HOME}}");
+    .replaceAll(escapedHome, () => "{{HOME}}")
+    .replaceAll(home, () => "{{HOME}}");
   return serialized + "\n";
 }
 
@@ -171,9 +196,8 @@ function copyTreeClean(src, dst) {
 function resolveAgentsSource(opts, sourceOpenCodeDir) {
   if (typeof opts.agents === "string") return resolve(opts.agents);
   const candidates = [
-    join(REPO_ROOT, "..", "Girder", "AGENTS.md"),
-    join(process.cwd(), "AGENTS.md"),
     join(sourceOpenCodeDir, "AGENTS.md"),
+    join(process.cwd(), "AGENTS.md"),
     join(OPENCODE_BUNDLE, "AGENTS.md"),
   ];
   for (const c of candidates) {
@@ -254,6 +278,35 @@ function installFile(src, dst, backupRoot, baseDir, dryRun) {
   return "written";
 }
 
+function pruneEmptyDirs(dir, stopAt) {
+  if (!existsSync(dir)) return;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+    pruneEmptyDirs(join(dir, entry.name), stopAt);
+  }
+  if (dir !== stopAt) {
+    try {
+      if (readdirSync(dir).length === 0) rmdirSync(dir);
+    } catch {}
+  }
+}
+
+function pruneExtraFiles(dstRoot, expectedRels, backupRoot, baseDir, dryRun) {
+  let removed = 0;
+  if (!existsSync(dstRoot)) return removed;
+  for (const existing of listFiles(dstRoot)) {
+    const rel = relative(dstRoot, existing).replace(/\\/g, "/");
+    if (expectedRels.has(rel)) continue;
+    if (!dryRun) {
+      if (backupRoot) backupFile(existing, backupRoot, baseDir);
+      rmSync(existing, { force: true });
+    }
+    removed++;
+  }
+  if (!dryRun && removed > 0) pruneEmptyDirs(dstRoot, dstRoot);
+  return removed;
+}
+
 function installOpenCode(opts) {
   const targetDir = resolve(typeof opts.dest === "string" ? opts.dest : DEFAULT_OPENCODE_DIR);
   const dryRun = Boolean(opts["dry-run"]);
@@ -263,6 +316,7 @@ function installOpenCode(opts) {
 
   let written = 0;
   let unchanged = 0;
+  let removed = 0;
 
   const syncPair = (src, dst) => {
     const res = installFile(src, dst, backupRoot, targetDir, dryRun);
@@ -278,25 +332,32 @@ function installOpenCode(opts) {
   for (const sub of OPENCODE_DIRS) {
     const srcSub = join(OPENCODE_BUNDLE, sub);
     if (!existsSync(srcSub)) continue;
+    const expected = new Set();
     for (const file of listFiles(srcSub)) {
       const rel = relative(srcSub, file);
+      expected.add(rel.replace(/\\/g, "/"));
       syncPair(file, join(targetDir, sub, rel));
     }
+    removed += pruneExtraFiles(join(targetDir, sub), expected, backupRoot, targetDir, dryRun);
   }
 
   if (existsSync(SHARED_SKILLS)) {
+    const expected = new Set();
     for (const file of listFiles(SHARED_SKILLS)) {
       const rel = relative(SHARED_SKILLS, file);
+      expected.add(rel.replace(/\\/g, "/"));
       syncPair(file, join(targetDir, "skills", rel));
     }
+    removed += pruneExtraFiles(join(targetDir, "skills"), expected, backupRoot, targetDir, dryRun);
   }
 
   const tplPath = join(OPENCODE_BUNDLE, "opencode.template.json");
   const cfgDst = join(targetDir, "opencode.json");
   const browseCmd = ensureBrowseInstalled(opts);
   if (existsSync(tplPath) && !existsSync(cfgDst)) {
+    const escapedHome = homedir().replace(/\\/g, "\\\\");
     const cfg = JSON.parse(
-      readFileSync(tplPath, "utf8").replaceAll("{{HOME}}", homedir().replace(/\\/g, "\\\\")),
+      readFileSync(tplPath, "utf8").replaceAll("{{HOME}}", () => escapedHome),
     );
     if (cfg.mcp?.servers?.browse) {
       if (browseCmd) {
@@ -316,6 +377,9 @@ function installOpenCode(opts) {
   }
 
   if (typeof opts.project === "string") {
+    if (!existsSync(agentsBundle)) {
+      throw new Error(`Bundled AGENTS.md not found: ${agentsBundle}`);
+    }
     const projAgents = join(resolve(opts.project), "AGENTS.md");
     const res = installFile(
       agentsBundle,
@@ -329,47 +393,65 @@ function installOpenCode(opts) {
   }
 
   console.log(
-    `[opencode] ${dryRun ? "(dry-run) " : ""}target=${targetDir} written=${written} unchanged=${unchanged}${!dryRun && backupRoot && existsSync(backupRoot) ? ` backup=${backupRoot}` : ""}`,
+    `[opencode] ${dryRun ? "(dry-run) " : ""}target=${targetDir} written=${written} unchanged=${unchanged} removed=${removed}${!dryRun && backupRoot && existsSync(backupRoot) ? ` backup=${backupRoot}` : ""}`,
   );
 }
 
 function installAgy(opts) {
   const dryRun = Boolean(opts["dry-run"]);
+  const skipMcp = Boolean(opts["skip-mcp"]);
   ensureBrowseInstalled(opts);
-  if (commandExists("agy")) {
-    const val = run("agy", ["plugin", "validate", AGY_BUNDLE]);
-    if (val.status !== 0) {
-      throw new Error(`agy plugin validate failed:\n${val.stdout}\n${val.stderr}`);
-    }
-    if (dryRun) {
-      console.log(`[agy] (dry-run) agy plugin validate passed for ${AGY_BUNDLE}`);
-      return;
-    }
-    const inst = run("agy", ["plugin", "install", AGY_BUNDLE]);
-    if (inst.status !== 0) {
-      const errOut = `${inst.stdout || ""}\n${inst.stderr || ""}`;
-      const installedDst = join(DEFAULT_AGY_PLUGINS_DIR, "shan-harness");
-      if (/being used by another process|EBUSY/i.test(errOut) && existsSync(installedDst)) {
-        // Windows holds a directory watcher lock while agy is running; sync files in-place.
-        let written = 0;
-        for (const file of listFiles(AGY_BUNDLE)) {
-          const rel = relative(AGY_BUNDLE, file);
-          if (installFile(file, join(installedDst, rel), null, installedDst, false) === "written") written++;
-        }
-        console.log(`[agy] plugin dir locked by running agy; synced ${written} updated file(s) in-place to ${installedDst}`);
-        return;
-      }
-      throw new Error(`agy plugin install failed:\n${errOut}`);
-    }
-    console.log(`[agy] installed via 'agy plugin install ${AGY_BUNDLE}'`);
-    return;
+
+  let sourceBundle = AGY_BUNDLE;
+  let tempStage = null;
+  if (skipMcp) {
+    tempStage = mkdtempSync(join(tmpdir(), "shan-agy-stage-"));
+    copyTreeClean(AGY_BUNDLE, tempStage);
+    rmSync(join(tempStage, "mcp_config.json"), { force: true });
+    sourceBundle = tempStage;
   }
 
-  const fallbackDst = join(DEFAULT_AGY_PLUGINS_DIR, "shan-harness");
-  if (!dryRun) {
-    copyTreeClean(AGY_BUNDLE, fallbackDst);
+  try {
+    if (commandExists("agy")) {
+      const val = run("agy", ["plugin", "validate", sourceBundle]);
+      if (val.status !== 0) {
+        throw new Error(`agy plugin validate failed:\n${val.stdout}\n${val.stderr}`);
+      }
+      if (dryRun) {
+        console.log(`[agy] (dry-run) agy plugin validate passed for ${sourceBundle}`);
+        return;
+      }
+      const inst = run("agy", ["plugin", "install", sourceBundle]);
+      if (inst.status !== 0) {
+        const errOut = `${inst.stdout || ""}\n${inst.stderr || ""}`;
+        const installedDst = join(DEFAULT_AGY_PLUGINS_DIR, "shan-harness");
+        if (/being used by another process|EBUSY/i.test(errOut) && existsSync(installedDst)) {
+          // Windows holds a directory watcher lock while agy is running; sync files in-place.
+          let written = 0;
+          const expected = new Set();
+          for (const file of listFiles(sourceBundle)) {
+            const rel = relative(sourceBundle, file);
+            expected.add(rel.replace(/\\/g, "/"));
+            if (installFile(file, join(installedDst, rel), null, installedDst, false) === "written") written++;
+          }
+          const removed = pruneExtraFiles(installedDst, expected, null, installedDst, false);
+          console.log(`[agy] plugin dir locked by running agy; synced ${written} updated, ${removed} removed file(s) in-place to ${installedDst}`);
+          return;
+        }
+        throw new Error(`agy plugin install failed:\n${errOut}`);
+      }
+      console.log(`[agy] installed via 'agy plugin install ${sourceBundle}'`);
+      return;
+    }
+
+    const fallbackDst = join(DEFAULT_AGY_PLUGINS_DIR, "shan-harness");
+    if (!dryRun) {
+      copyTreeClean(sourceBundle, fallbackDst);
+    }
+    console.log(`[agy] agy CLI not on PATH; ${dryRun ? "(dry-run) would copy" : "copied"} bundle to ${fallbackDst}`);
+  } finally {
+    if (tempStage) rmSync(tempStage, { recursive: true, force: true });
   }
-  console.log(`[agy] agy CLI not on PATH; ${dryRun ? "(dry-run) would copy" : "copied"} bundle to ${fallbackDst}`);
 }
 
 function cmdInstall(opts) {
@@ -406,7 +488,8 @@ function cmdDoctor() {
   // 3. Check decision API key & browse MCP binary availability
   const hasKey =
     Boolean(process.env.GEMINI_DECISION_API_KEY || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) ||
-    existsSync(join(DEFAULT_OPENCODE_DIR, ".secrets", "gemini-decision-key"));
+    existsSync(join(DEFAULT_OPENCODE_DIR, ".secrets", "gemini-decision-key")) ||
+    existsSync(join(homedir(), ".gemini", "config", ".secrets", "gemini-decision-key"));
   console.log(`INFO decision-api-key=${hasKey ? "present" : "missing (hooks/plugins will fail open)"}`);
   const browseCmd = resolveBrowseCommand();
   console.log(`INFO browse-mcp=${browseCmd ? browseCmd.join(" ") : "missing (run install or npm i -g @opencode/browse)"}`);

@@ -1,8 +1,9 @@
-import { readStdinJson, trace } from "./common.mjs";
+import { readStdinJson, resolveTimeZone, trace } from "./common.mjs";
 
 const input = readStdinJson();
+const timeZone = resolveTimeZone();
 const date = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "Asia/Ho_Chi_Minh",
+  timeZone,
   year: "numeric",
   month: "2-digit",
   day: "2-digit",
@@ -10,7 +11,7 @@ const date = new Intl.DateTimeFormat("en-CA", {
 
 const message = [
   `## Date`,
-  `Current date: ${date} (Asia/Ho_Chi_Minh). Use it for time-sensitive claims; do not ask the user for today's date.`,
+  `Current date: ${date} (${timeZone}). Use it for time-sensitive claims; do not ask the user for today's date.`,
   ``,
   `## Skill router`,
   `At every stage of the task, check available skills and load any skill that improves the next step's result; re-check as work changes shape and reload after long execution stretches or before decision gates.`,
