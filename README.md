@@ -39,7 +39,7 @@ agy plugin install ./agy-plugin
 | Capability | OpenCode (`opencode/plugins/`) | Antigravity (`agy-plugin/hooks/`) |
 |---|---|---|
 | `AGENTS.md` | `~/.config/opencode/AGENTS.md` (or `--project`) | `agy-plugin/rules/AGENTS.md` |
-| Skills (106, incl. 24 nested) | Nested `skills/**/SKILL.md` preserved | Flattened to `agy-plugin/skills/<name>/SKILL.md` |
+| Skills (107, incl. 24 nested) | Nested `skills/**/SKILL.md` preserved | Flattened to `agy-plugin/skills/<name>/SKILL.md` |
 | Date + skill-router guidance | `temporal-context.js` + `skill-router/index.js` | `hooks/session-start.mjs` (`SessionStart`) |
 | Premature-stop & open-ended ratchet guard | `follow-through.js` (`experimental.idle`) | `hooks/follow-through-hook.mjs` (`Stop`) |
 | Todo / gate & live-comparable tracking | `work-state.js` (`context`, `execute.before/after`, `idle`) | `hooks/work-state-hook.mjs` (`PostToolUse` on `update_steps` + `PreInvocation`) |

@@ -76,7 +76,7 @@ function run(cmd, args, cwd = REPO_ROOT) {
   return spawnSync(cmd, args, { cwd, encoding: "utf8" });
 }
 
-function listFiles(dir, ignoreNames = new Set([".git", "node_modules", ".secrets"])) {
+function listFiles(dir, ignoreNames = new Set([".git", "node_modules", ".secrets", "__pycache__"])) {
   const out = [];
   if (!existsSync(dir)) return out;
   for (const entry of readdirSync(dir, { withFileTypes: true })) {

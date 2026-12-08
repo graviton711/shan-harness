@@ -695,3 +695,42 @@ test("logo-design trace_svg.py vectorizes raster mark into color + currentColor 
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("png2svg skill is vendored and logo-design Phase 4 routes gradient/bevel marks to it", () => {
+  const png2svgDir = join(AGY_DIR, "skills", "png2svg");
+  const cliPath = join(png2svgDir, "scripts", "png2svg_cli.py");
+  const skillMd = readFileSync(join(png2svgDir, "SKILL.md"), "utf8");
+  const logoMd = readFileSync(join(AGY_DIR, "skills", "logo-design", "SKILL.md"), "utf8");
+
+  assert.equal(existsSync(cliPath), true, "png2svg_cli.py must exist");
+  assert.equal(existsSync(join(png2svgDir, "LICENSE")), true, "MIT LICENSE must be preserved");
+  assert.equal(existsSync(join(png2svgDir, "scripts", "png2svg", "paint.py")), true, "paint.py must exist");
+  assert.ok(/^name:\s*png2svg\b/m.test(skillMd), "png2svg SKILL.md must declare name: png2svg");
+  assert.ok(logoMd.includes("png2svg") && logoMd.includes("two coordinated cuts"), "logo-design Phase 4 must route gradient marks to png2svg and document dual-cut 3D delivery");
+
+  const uvCheck = spawnSync("uv", ["--version"], { encoding: "utf8" });
+  if (uvCheck.status === 0) {
+    const tmp = mkdtempSync(join(tmpdir(), "png2svg-smoke-"));
+    try {
+      const srcPng = join(tmp, "logo.png");
+      const projDir = join(tmp, "work");
+      const mk = spawnSync(
+        "python",
+        [
+          "-c",
+          `from PIL import Image, ImageDraw; im=Image.new('RGB',(128,128),(12,15,27)); d=ImageDraw.Draw(im); d.polygon([(30,24),(98,24),(64,104)],fill=(0,180,255)); im.save(r'${srcPng}')`,
+        ],
+        { encoding: "utf8" },
+      );
+      assert.equal(mk.status, 0, mk.stderr);
+      const init = spawnSync("uv", ["run", "--no-project", cliPath, "init", srcPng, "--project", projDir], {
+        encoding: "utf8",
+        env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
+      });
+      assert.equal(init.status, 0, init.stderr || init.stdout);
+      assert.equal(existsSync(join(projDir, "project.json")), true, "png2svg init must create project.json");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+});
