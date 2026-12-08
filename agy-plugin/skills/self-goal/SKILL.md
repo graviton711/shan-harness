@@ -58,15 +58,14 @@ Continue the active goal in <absolute repo path>/GOAL.md.
 1. Read GOAL.md and the last Progress entries.
 2. Take the next unfinished slice. Do not repeat finished work.
 3. Verify it with the acceptance check and show the evidence.
-4. Update Progress. If every acceptance item passes, write "DONE" at the top of GOAL.md and stop.
+4. Update Progress. For a **closed-acceptance goal**, once every acceptance item passes, write "DONE" at the top of GOAL.md and stop. For an **unbounded ongoing ratchet goal** (e.g., continuous quality improvement until stopped), keep only candidates verified strictly stronger by direct comparative review (reverting non-improvements and escalating structural scope or exemplars) and keep running until the user stops the automation.
 5. If blocked on something only the user can provide, state the failing command and its output, then stop. Without a command and its output it is not a blocker: keep working.
 
 Do not ask what to do next. Do not restate the whole plan.
 ```
 
 Rules for the loop:
-- Cap it: at most 8 runs or 4 hours unless the user raised the cap; pass the run count in the automation prompt so the agent can stop itself.
-- The loop must be able to end. Every run checks whether acceptance is met or the budget is spent.
+- Respect the goal's termination contract: stop a closed-acceptance goal once acceptance is verified (or any budget the user set is spent); keep an unbounded ongoing ratchet goal running until stopped by the user, requiring every kept round to land a verified comparative improvement over the incumbent rather than spinning on identical retries.
 - If the session model cannot read images, visual verification must still happen through extracted evidence (`document.body.innerText`, computed styles, mojibake check on served text), and the report must say which surfaces were verified this way. If a vision-capable model is configured, switch to it for the screenshot step instead of skipping the look.
 - The loop reports, it does not chat. No "continuing" messages to the user unless a real blocker appears.
 - One automation per goal. Delete it when the goal completes or the user says stop.
@@ -77,7 +76,7 @@ The `/goal` reviewer only exists inside that client feature. Without it, the age
 
 ## Failure modes
 
-- Goal file with no observable acceptance: the loop never ends, or ends on a false claim.
+- Goal file with no observable acceptance or comparative ratchet criterion: the loop either stops on a false claim or churns without improving.
 - Progress log that records intentions instead of evidence: the next run repeats work or trusts a lie.
-- Unlimited runs: a stuck agent burns tokens for hours. Always cap.
+- Unratcheted looping: retrying rejected local edits without reverting or changing structural scale burns tokens without progress.
 - Arming the loop before the first slice works: the automation inherits an empty plan and spins.

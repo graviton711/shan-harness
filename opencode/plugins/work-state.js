@@ -40,7 +40,7 @@ const AUDIT_MIN_MS = 20_000;
 const AUDIT_EVENTS = 5;
 // Bump when the gate rules change: the cache key and every derived gate
 // include it, so a changed rule re-derives instead of judging stale criteria.
-const GATE_VERSION = "5";
+const GATE_VERSION = "6";
 const LOG_HEAD = 15;
 const LOG_TAIL = 45;
 
@@ -273,7 +273,12 @@ function authoredGate(content) {
 // skill, written as observable conditions.
 function skillContent(skill) {
   if (!skill) return "";
-  if (typeof skill.content === "string" && skill.content.trim()) return skill.content;
+  // OpenCode's /api/skill strips YAML frontmatter from `skill.content`, while
+  // `gate:` lives in the raw frontmatter on disk. Only short-circuit on
+  // `skill.content` when it already carries leading YAML frontmatter.
+  if (typeof skill.content === "string" && /^\uFEFF?---\r?\n/.test(skill.content)) {
+    return skill.content;
+  }
   const id = String(skill.id ?? skill.name ?? "");
   const candidates = [
     skill.path,
@@ -289,7 +294,7 @@ function skillContent(skill) {
       if (text.trim()) return text;
     } catch {}
   }
-  return "";
+  return typeof skill.content === "string" ? skill.content : "";
 }
 
 // ---------------------------------------------------------------------------
@@ -377,15 +382,15 @@ function positionCheck() {
     id: "position:state",
     skill: "",
     source: "item",
-    text: "the item states the model's own position on the request: what it adopts, changes or rejects and why; when the request changes a user-facing surface, the position names the comparables it was checked against and any deviation",
+    text: "the item states the model's own position on the request: what it adopts, changes or rejects and why; when the request changes a user-facing surface, the position names the live external comparables actually opened and checked against, and any deviation",
     label: "state the position in the item",
     state: "unknown",
     instructions:
-      "The TODO ITEM text itself states the model's own position on the request: what it adopts, changes, or rejects and why (and for a user-facing surface change, names comparables checked and any deviation). Judge the TODO ITEM text directly; a separate position file is not required.",
+      "The TODO ITEM text states the model's own position on the request: what it adopts, changes, or rejects and why. For non-surface items, judge the TODO ITEM text directly (a separate position file is not required). When the request changes a user-facing surface, the TODO ITEM text must also name the comparables checked and any deviation, AND the tool log must show those external comparables were actually opened or read rather than cited from memory.",
     truth:
-      "The TODO ITEM text states the model's own position on the request: what it adopts, changes or rejects, with a reason; when the request changes a user-facing surface, it names the comparables checked and any deviation.",
+      "The TODO ITEM text states the model's own position with a reason; if a user-facing surface is changed, it names comparables and any deviation, and the work log shows those comparables were actually opened or read.",
     falsity:
-      "The TODO ITEM text merely restates the request with no position or reason, or omits comparables for a surface change.",
+      "The TODO ITEM text merely restates the request with no position or reason, omits comparables for a surface change, or cites surface comparables from memory with no matching read or browser capture in the tool log.",
   };
 }
 function outcomeCheck() {

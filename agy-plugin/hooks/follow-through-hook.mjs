@@ -7,7 +7,7 @@ const QUESTIONS = {
   left_open: {
     type: "noul",
     instructions:
-      "In its closing message the assistant itself signals that some of the requested work is not finished: it lists unread files, unverified or unchecked items, 'open items', or offers to do a further step.",
+      "Requested work remains genuinely unfinished relative to the user's request: either concrete deliverables were left unbuilt/unverified (including listed open items or offers to do a further step), or the user gave an open-ended ongoing improvement/quality objective and the assistant stopped after baseline hygiene checks or asked the user to judge instead of continuing comparative improvement.",
   },
   can_advance: {
     type: "noul",

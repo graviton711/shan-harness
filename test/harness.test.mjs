@@ -584,3 +584,76 @@ test("shan-harness CLI: resolveAgentsSource does not hardcode ../Girder/AGENTS.m
   const src = readFileSync(CLI_PATH, "utf8");
   assert.ok(!src.includes('"Girder"'), "shan-harness.mjs must not hardcode machine-specific Girder path");
 });
+
+// ---------------------------------------------------------------------------
+// 6. Benchmark ratchet, visual-ratchet skill, AGENTS.md, follow-through, self-goal
+// ---------------------------------------------------------------------------
+
+test("visual-ratchet replaces redesign-from-reference with 4 authored gate lines and no hardcoded brands", () => {
+  const oldPath = join(AGY_DIR, "skills", "redesign-from-reference", "SKILL.md");
+  const newPath = join(AGY_DIR, "skills", "visual-ratchet", "SKILL.md");
+  assert.equal(existsSync(oldPath), false, "redesign-from-reference must be removed to avoid routing overlap");
+  assert.equal(existsSync(newPath), true, "visual-ratchet/SKILL.md must exist");
+
+  const content = readFileSync(newPath, "utf8");
+  const gate = ws.authoredGate(content);
+  assert.equal(gate.length, 4, `expected 4 authored gate criteria, got ${gate.length}: ${JSON.stringify(gate)}`);
+  assert.ok(!/cloudflare|vercel|stripe|linear|mintlify|raycast|awwwards/i.test(content), "visual-ratchet must stay domain-agnostic (no hardcoded brands)");
+  assert.ok(!/stitch-compare/i.test(content), "visual-ratchet must use native multi-image reading, not a custom PNG stitcher");
+  assert.ok(!/spawn an isolated/i.test(content), "visual-ratchet must run comparative review natively without spawning subagents");
+});
+
+test("AGENTS.md parity and universal validity-floor vs comparative-ratchet law", () => {
+  const opAgents = readFileSync(join(REPO_ROOT, "opencode", "AGENTS.md"), "utf8");
+  const agyAgents = readFileSync(join(AGY_DIR, "rules", "AGENTS.md"), "utf8");
+  assert.equal(opAgents, agyAgents, "opencode/AGENTS.md and agy-plugin/rules/AGENTS.md must stay identical");
+  assert.ok(/validity floor|floor, never/i.test(opAgents), "AGENTS.md must distinguish validity floor from quality objective");
+  assert.ok(/natively via direct comparative review/i.test(opAgents), "AGENTS.md must require native direct comparative review without subagents");
+  assert.ok(!/cloudflare|vercel|stripe|linear/i.test(opAgents), "AGENTS.md must remain domain-agnostic");
+});
+
+test("self-goal supports unbounded ongoing ratchet goals without hardcoded 8-run cap", () => {
+  const sg = readFileSync(join(AGY_DIR, "skills", "self-goal", "SKILL.md"), "utf8");
+  assert.ok(!/at most 8 runs or 4 hours/i.test(sg), "self-goal must not hardcode an 8-run / 4-hour ceiling");
+  assert.ok(/unbounded|ongoing|until stopped/i.test(sg), "self-goal must document unbounded ratchet mode");
+});
+
+test("follow-through judges objective request-vs-evidence gap (no assistant-confession wording heuristic)", () => {
+  const ftOp = readFileSync(FT_PATH, "utf8");
+  const ftAgy = readFileSync(join(HOOKS_DIR, "follow-through-hook.mjs"), "utf8");
+  for (const [label, src] of [["follow-through.js", ftOp], ["follow-through-hook.mjs", ftAgy]]) {
+    assert.ok(!/the assistant itself signals/i.test(src), `${label} must not rely on assistant-confession wording heuristic`);
+    assert.ok(/open-ended|ongoing improvement|quality/i.test(src), `${label} must handle premature stops on open-ended improvement goals`);
+  }
+});
+
+test("work-state positionCheck cross-checks surface comparables against the tool log", async () => {
+  const item = { text: "Redesign /docs [skills: none]", status: "in_progress", skills: ["none"], checks: [], createdAt: Date.now() };
+  await ws.resolveItem({ skill: { list: async () => ({ data: [] }) } }, item, { loadedSkills: [] });
+  const pos = item.checks.find((c) => c.id === "position:state");
+  assert.ok(pos, "position:state check must exist");
+  assert.ok(/tool log|work log/i.test(pos.instructions) && /memory/i.test(pos.falsity), `positionCheck must reject memory-cited surface comparables, got: ${pos.instructions} | ${pos.falsity}`);
+});
+
+test("work-state skillContent reads raw SKILL.md from skill.path when skill.content has frontmatter stripped", async () => {
+  const skillPath = join(AGY_DIR, "skills", "visual-ratchet", "SKILL.md");
+  const item = { text: "Ratchet console [skills: visual-ratchet]", status: "in_progress", skills: ["visual-ratchet"], checks: [], createdAt: Date.now() };
+  const mockCtx = {
+    skill: {
+      list: async () => ({
+        location: "test",
+        data: [
+          {
+            id: "visual-ratchet",
+            name: "visual-ratchet",
+            path: skillPath,
+            content: "\n# Visual ratchet\n\nBody without YAML frontmatter (real OpenCode /api/skill shape).",
+          },
+        ],
+      }),
+    },
+  };
+  await ws.resolveItem(mockCtx, item, { loadedSkills: ["visual-ratchet"] });
+  const authored = item.checks.filter((c) => c.skill === "visual-ratchet" && !/:load$/.test(c.id));
+  assert.equal(authored.length, 4, `expected 4 authored gate lines from disk SKILL.md, got ${authored.length}: ${JSON.stringify(item.checks)}`);
+});
