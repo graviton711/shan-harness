@@ -574,6 +574,17 @@ function mergeTodos(state, todos) {
     const base = old
       ? { ...old, text, status: normStatus(todo.status) }
       : { text, status: normStatus(todo.status), skills, checks: [], createdAt: Date.now() };
+    if (old && !gateChanged && normText(old.text) !== normText(text) && Array.isArray(base.checks)) {
+      // Editing an item's text invalidates any prior `unmet` judgement on
+      // item-text checks (the old verdict was for the old text). Resetting
+      // them to `unknown` clears stale nags until the next audit re-judges.
+      base.checks = base.checks.map((check) =>
+        check.state === "unmet" &&
+        (check.source === "item" || check.id === "position:state" || check.id === "skills:decide")
+          ? { ...check, state: "unknown" }
+          : check,
+      );
+    }
     if (gateChanged) {
       // A changed annotation changes the completion criteria; re-derive the gate
       // but keep the original start time so existing evidence still counts. A
@@ -1038,9 +1049,23 @@ export default {
           if (!Array.isArray(event?.messages)) return;
           const sessionID = event.sessionID;
           const state = await load(ctx, sessionID);
-          const lastUser = [...event.messages].reverse().find((message) => message?.role === "user");
-          const text = typeof lastUser?.content === "string" ? lastUser.content : JSON.stringify(lastUser?.content ?? "");
+          let lastUserIdx = -1;
+          let lastUser = null;
+          let text = "";
+          for (let i = event.messages.length - 1; i >= 0; i--) {
+            const msg = event.messages[i];
+            if (msg?.role !== "user") continue;
+            const raw = typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content ?? "");
+            if (raw.trim().startsWith("<work-state>")) continue;
+            lastUserIdx = i;
+            lastUser = msg;
+            text = raw;
+            break;
+          }
           if (text) state.lastUser = clip(text, 4000);
+          const lastUserKey = lastUser ? String(lastUser.id ?? `${lastUserIdx}:${clip(text, 160)}`) : "";
+          const hasAssistantAfterUser =
+            lastUserIdx >= 0 && event.messages.slice(lastUserIdx + 1).some((m) => m?.role === "assistant");
 
           if (!state.items.length) {
             const adopted = latestTodoFromMessages(event.messages);
@@ -1051,26 +1076,23 @@ export default {
             }
           }
 
-          if (!state.items.length) {
-            const hasAssistant = event.messages.some((message) => message?.role === "assistant");
-            if (hasAssistant && !state.bootstrapped) {
+          const item = currentItem(state);
+          if (!item) {
+            if (hasAssistantAfterUser && lastUserKey && state.bootstrappedUser !== lastUserKey) {
               state.bootstrapped = true;
+              state.bootstrappedUser = lastUserKey;
               event.messages.push(
                 userMessage(
-                  "<work-state>\nNo todo is recorded for this session. If the request needs more than one step, write one with todowrite before the next tool call, and put [skills: id1, id2] on each item. If it is a single-step question, ignore this line.\n</work-state>",
+                  state.items.length
+                    ? "<work-state>\nAll previous todo items are completed. If this new request needs more than one step, add new open item(s) with todowrite annotated with [skills: id1, id2] (or [skills: none]) before the next tool call. If it is a single-step question, ignore this line.\n</work-state>"
+                    : "<work-state>\nNo todo is recorded for this session. If the request needs more than one step, write one with todowrite before the next tool call, and put [skills: id1, id2] on each item. If it is a single-step question, ignore this line.\n</work-state>",
                 ),
               );
               await save(ctx, sessionID, state);
-              trace(`[${tag(sessionID)}] bootstrap`);
+              trace(`[${tag(sessionID)}] bootstrap ${state.items.length ? "new-turn" : "initial"}`);
             } else {
-              trace(`[${tag(sessionID)}] context no-state`);
+              trace(`[${tag(sessionID)}] context ${state.items.length ? "all-done" : "no-state"}`);
             }
-            return;
-          }
-
-          const item = currentItem(state);
-          if (!item) {
-            trace(`[${tag(sessionID)}] context all-done`);
             return;
           }
           if (await resolveItem(ctx, item, state)) {
