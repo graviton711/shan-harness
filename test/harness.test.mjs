@@ -657,3 +657,41 @@ test("work-state skillContent reads raw SKILL.md from skill.path when skill.cont
   const authored = item.checks.filter((c) => c.skill === "visual-ratchet" && !/:load$/.test(c.id));
   assert.equal(authored.length, 4, `expected 4 authored gate lines from disk SKILL.md, got ${authored.length}: ${JSON.stringify(item.checks)}`);
 });
+
+test("logo-design trace_svg.py vectorizes raster mark into color + currentColor mono SVGs with viewBox", () => {
+  const scriptPath = join(AGY_DIR, "skills", "logo-design", "scripts", "trace_svg.py");
+  const skillMd = readFileSync(join(AGY_DIR, "skills", "logo-design", "SKILL.md"), "utf8");
+  assert.equal(existsSync(scriptPath), true, "trace_svg.py must exist");
+  assert.ok(skillMd.includes("trace_svg.py"), "logo-design/SKILL.md must document trace_svg.py");
+
+  const tmp = mkdtempSync(join(tmpdir(), "trace-svg-test-"));
+  try {
+    const srcPng = join(tmp, "sample.png");
+    const mk = spawnSync(
+      "python",
+      [
+        "-c",
+        `from PIL import Image, ImageDraw; im=Image.new('RGB',(160,160),(14,18,30)); d=ImageDraw.Draw(im); d.polygon([(35,30),(90,30),(60,85),(95,85),(40,135),(55,95),(25,95)],fill=(0,180,255)); d.polygon([(85,35),(130,25),(120,75),(90,70)],fill=(255,140,0)); im.save(r'${srcPng}')`,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(mk.status, 0, mk.stderr);
+
+    const tr = spawnSync(
+      "python",
+      [scriptPath, srcPng, "--out-dir", tmp, "--name", "mark", "--remove-bg", "--max-colors", "4", "--speckle", "16"],
+      { encoding: "utf8" },
+    );
+    assert.equal(tr.status, 0, tr.stderr || tr.stdout);
+    const meta = JSON.parse(tr.stdout.trim());
+    assert.ok(meta.colorPaths >= 2, `expected >= 2 color paths, got ${meta.colorPaths}`);
+    assert.ok(meta.monoPaths >= 1, `expected >= 1 mono path, got ${meta.monoPaths}`);
+    const colorSvg = readFileSync(meta.colorSvg, "utf8");
+    const monoSvg = readFileSync(meta.monoSvg, "utf8");
+    assert.ok(/viewBox="0 0 \d+ \d+"/.test(colorSvg), "color SVG must include viewBox");
+    assert.ok(/viewBox="0 0 \d+ \d+"/.test(monoSvg), "mono SVG must include viewBox");
+    assert.ok(monoSvg.includes('fill="currentColor"'), "mono SVG must use currentColor");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

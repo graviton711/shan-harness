@@ -50,6 +50,7 @@ On Windows, `python3` is often the Microsoft Store stub; use `python` (or `py -3
 | `presentation_board.py` | Client presentation (brief, each concept with rationale + 6 **industry-specific** mockups — cup, packaging, payment card, README, terminal, signage…; comparison, recommendation) from a JSON spec (`templates/presentation-spec.example.json`); `--png-dir` exports every slide as PNG; `--list-mockups` |
 | `render_png.py` | Render SVG → transparent PNG at exact sizes (for looking at your work and for deliverables); screenshots HTML sheets/boards (Chrome); builds `favicon.ico`; `--which` lists renderers |
 | `export_variants.py` | Black, white, brand-mono, square, favicon and app-icon SVGs; `--png` sizes; `--web-icons` = favicon.ico + PNG icon set + webmanifest + `<head>` snippet; `--favicon-source` for a simplified small-size drawing |
+| `trace_svg.py` | Vectorize a raster logo/reference image into clean scalable `<name>-color.svg` + `<name>-mono.svg` (`currentColor`) with proper `viewBox`, optional `--crop` and `--remove-bg` (requires `vtracer` + `pillow`) |
 | `build_catalog.py` | Maintainers only: rebuild the library catalog |
 
 **Look at your work.** Drawing in SVG code is drawing blind. After writing or changing a logo, render it and look:
@@ -87,11 +88,14 @@ assumptions. Adjectives are the most valuable input — they become visual cues.
   geometry is built.
 - Keep it lean: one-liners are cheap, builds are expensive. Build only the three; don't polish ideas you'll drop.
 
-### Phase 4 — Build in SVG (black first)
-- Describe the construction in words first (primitives, radii, angles, grid unit), then write the SVG
-  (`references/svg-construction.md`). Canvas `viewBox="0 0 256 256"` for symbols; lockups keep height 256.
-- Solid black on white; no colour yet. Few anchors, arcs for circular geometry, exact angles (0/15/30/45/60/90°),
-  consistent stroke widths and radii, real holes (`fill-rule="evenodd"`) for negative space.
+### Phase 4 — Build in SVG (geometric hand-build vs. vectorize template)
+- **Simple geometric marks** (pure grids, circles, clean angular monograms): describe the construction in words first (primitives, radii, angles, grid unit), then write the SVG (`references/svg-construction.md`). Canvas `viewBox="0 0 256 256"` for symbols; lockups keep height 256.
+- **Illustrative / organic / reference-template marks** (flames, lightning, mascots, sculpted emblems, or any user-supplied reference image): **do not hand-type raw Bézier `<path>` coordinates from text.** Use an image generator if needed to lock the silhouette, then trace it into real editable vector SVGs with `scripts/trace_svg.py`:
+  ```bash
+  python <skill-dir>/scripts/trace_svg.py <image> --out-dir <dir> --remove-bg [--crop x0,y0,x1,y1] [--max-colors 8]
+  ```
+  This outputs a clean multi-color `<name>-color.svg` (hero/app icon) and a single-ink `currentColor` `<name>-mono.svg` (16–32 px favicon, navbar, monochrome) with proper `viewBox`. Render and inspect both at 256/48/24/16 px, tuning `--max-colors` / `--speckle` / `--crop` until the silhouette reads cleanly at 16 px.
+- Solid black on white first for geometric builds; few anchors, arcs for circular geometry, exact angles (0/15/30/45/60/90°), consistent stroke widths and radii, real holes (`fill-rule="evenodd"`) for negative space.
 - No `<text>` in finished marks — construct letterforms as paths. For exploration you may use `<text>` but flag it.
 - Save every meaningful iteration (`concept-a-v1.svg`, `-v2.svg`…) instead of overwriting — you'll want to compare.
 
