@@ -4,7 +4,7 @@ description: Benchmark visual surfaces against live role-matched external exempl
 license: MIT
 gate:
   - live external exemplars matching each modified surface role were opened and captured first-hand in this session
-  - native-resolution screenshots of external exemplars, incumbent baseline, and candidate across shipped viewports and states are saved on disk
+  - native-resolution screenshots (plus contact-sheet motion captures when the surface animates) of exemplars, incumbent, and candidate are saved on disk
   - the exemplar, incumbent, and candidate images were read directly in parallel and evaluated with a pairwise KEEP or REVERT verdict
   - only a candidate judged strictly stronger than the incumbent with build, test, layout, and accessibility floor checks passing stands; non-improving candidates were reverted
 metadata:
@@ -25,6 +25,7 @@ Replace single-pass reskinning and hygiene-only sign-off with a monotonic compar
 - Derive the domain, surface role, and aesthetic register from the target product itself.
 - Proactively search and open live external exemplars matching **each distinct surface role** under change (never rely on memory, and never extrapolate one surface role to another — a landing page is not a reference for documentation, settings, or data tables). Treat any user-named site as a starting seed to expand across leading peers in the target domain, unless the user explicitly locks a single approved comp.
 - On each exemplar route, walk the live page viewport by viewport so entrance motion runs; capture native-resolution screenshots across shipped widths, live computed styles/tokens (type, color, spacing, radii, borders), and live animation timings (`document.getAnimations()`).
+- **When the surface under change includes motion, hero choreography, transitions, or canvas/WebGL loops:** load `contact-sheet` and capture multi-frame contact sheets (`scripts/capture.py` + `scripts/build_sheet.py --no-crop`) for both the animated external exemplars and your candidate — never infer or score reference animations from a single frozen still frame.
 
 ## 3. Baseline and structural round
 

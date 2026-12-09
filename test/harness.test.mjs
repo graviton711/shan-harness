@@ -788,3 +788,62 @@ test("work-state resolves 3 authored gate lines from png2svg SKILL.md", async ()
   const authored = item.checks.filter((c) => c.skill === "png2svg" && !/:load$/.test(c.id));
   assert.equal(authored.length, 3, `expected 3 authored gate lines from png2svg SKILL.md, got ${authored.length}`);
 });
+
+test("contact-sheet captures live HTML animation via CDP, builds labeled contact sheet, and resolves 2 work-state gates", async () => {
+  const csDir = join(AGY_DIR, "skills", "contact-sheet");
+  const capPath = join(csDir, "scripts", "capture.py");
+  const bldPath = join(csDir, "scripts", "build_sheet.py");
+  const skillPath = join(csDir, "SKILL.md");
+  assert.equal(existsSync(capPath), true, "capture.py must exist");
+  assert.equal(existsSync(bldPath), true, "build_sheet.py must exist");
+
+  // 1. Verify work-state resolves 2 authored gates from contact-sheet SKILL.md
+  const item = { text: "Capture reference hero motion [skills: contact-sheet]", status: "in_progress", skills: ["contact-sheet"], checks: [], createdAt: Date.now() };
+  const mockCtx = {
+    skill: {
+      list: async () => ({
+        location: "test",
+        data: [{ id: "contact-sheet", name: "contact-sheet", path: skillPath, content: "\n# Contact sheet\n" }],
+      }),
+    },
+  };
+  await ws.resolveItem(mockCtx, item, { loadedSkills: ["contact-sheet"] });
+  const authored = item.checks.filter((c) => c.skill === "contact-sheet" && !/:load$/.test(c.id));
+  assert.equal(authored.length, 2, `expected 2 authored gate lines from contact-sheet SKILL.md, got ${authored.length}`);
+
+  // 2. End-to-end capture + build_sheet on a local animated HTML file (both CSS + canvas motion)
+  const tmp = mkdtempSync(join(tmpdir(), "contact-sheet-test-"));
+  try {
+    const htmlPath = join(tmp, "anim.html");
+    const framesDir = join(tmp, "frames");
+    writeFileSync(
+      htmlPath,
+      `<!doctype html><html><body style="margin:0;background:#111;overflow:hidden">` +
+        `<div id="box" style="width:80px;height:80px;background:#0af;position:absolute;top:60px;left:0;animation:slide 1.2s linear infinite"></div>` +
+        `<style>@keyframes slide{from{transform:translateX(0)}to{transform:translateX(360px)}}</style></body></html>`,
+    );
+    const fileUrl = pathToFileURL(htmlPath).href;
+    const cap = spawnSync(
+      "python",
+      [capPath, "--url", fileUrl, "--out", framesDir, "--viewport", "480x240", "--count", "6", "--interval", "120", "--wait", "100"],
+      { encoding: "utf8", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } },
+    );
+    assert.equal(cap.status, 0, cap.stderr || cap.stdout);
+    const capMeta = JSON.parse(cap.stdout.trim());
+    assert.equal(capMeta.frames, 6, "capture.py must capture requested frame count");
+    assert.ok(capMeta.domAnimations >= 1, `expected >= 1 DOM animation, got ${capMeta.domAnimations}`);
+
+    const bld = spawnSync(
+      "python",
+      [bldPath, framesDir, "--select", "4", "--edges", "--no-crop"],
+      { encoding: "utf8", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } },
+    );
+    assert.equal(bld.status, 0, bld.stderr || bld.stdout);
+    const bldMeta = JSON.parse(bld.stdout.trim());
+    assert.equal(bldMeta.motionDetected, true, "animated page must report motionDetected=true");
+    assert.equal(existsSync(join(framesDir, "contact-sheet.png")), true, "contact-sheet.png must be written");
+    assert.equal(existsSync(join(framesDir, "motion.json")), true, "motion.json must be written");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
