@@ -729,8 +729,62 @@ test("png2svg skill is vendored and logo-design Phase 4 routes gradient/bevel ma
       });
       assert.equal(init.status, 0, init.stderr || init.stdout);
       assert.equal(existsSync(join(projDir, "project.json")), true, "png2svg init must create project.json");
+
+      // Clean triangle must pass geometry_clean and emit zoom-edges.png
+      const projPath = join(projDir, "project.json");
+      const proj = JSON.parse(readFileSync(projPath, "utf8"));
+      proj.model.shapes = [
+        {
+          id: "tri",
+          type: "path",
+          d: [["M", 30, 24], ["L", 98, 24], ["L", 64, 104], ["Z"]],
+          fills: [{ type: "solid", color: "#00b4ff" }],
+        },
+      ];
+      writeFileSync(projPath, JSON.stringify(proj, null, 2));
+      const chk = spawnSync("uv", ["run", "--no-project", cliPath, "check", projDir, "--label", "clean"], {
+        encoding: "utf8",
+        env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
+      });
+      assert.equal(chk.status, 0, chk.stderr || chk.stdout);
+      assert.equal(existsSync(join(projDir, "comparisons", "clean", "zoom-edges.png")), true, "check must write zoom-edges.png");
+      const cleanMetrics = JSON.parse(readFileSync(join(projDir, "comparisons", "clean", "metrics.json"), "utf8"));
+      assert.equal(cleanMetrics.geometry_clean, true, "clean triangle must have geometry_clean=true");
+
+      // Sawtooth staircase path must fail validate via geometry_clean=false
+      const jag = [["M", 30, 24]];
+      for (let i = 0; i < 20; i++) {
+        jag.push(["L", 30 + i * 3 + 1.5, 24 + (i % 2 === 0 ? 3 : -3)]);
+      }
+      jag.push(["L", 98, 24], ["L", 64, 104], ["Z"]);
+      proj.model.shapes[0].d = jag;
+      writeFileSync(projPath, JSON.stringify(proj, null, 2));
+      const val = spawnSync("uv", ["run", "--no-project", cliPath, "validate", projDir], {
+        encoding: "utf8",
+        env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
+      });
+      assert.notEqual(val.status, 0, "sawtooth path must fail png2svg validate");
+      const valMetrics = JSON.parse(readFileSync(join(projDir, "validation-metrics.json"), "utf8"));
+      assert.equal(valMetrics.checks.geometry_clean, false, "sawtooth path must set geometry_clean=false");
+      assert.ok(valMetrics.checks.geometry_stats.staircase_zigzags > 3, "staircase zigzags must be counted");
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
   }
+});
+
+test("work-state resolves 3 authored gate lines from png2svg SKILL.md", async () => {
+  const skillPath = join(AGY_DIR, "skills", "png2svg", "SKILL.md");
+  const item = { text: "Reconstruct mark [skills: png2svg]", status: "in_progress", skills: ["png2svg"], checks: [], createdAt: Date.now() };
+  const mockCtx = {
+    skill: {
+      list: async () => ({
+        location: "test",
+        data: [{ id: "png2svg", name: "png2svg", path: skillPath, content: "\n# png2svg\n" }],
+      }),
+    },
+  };
+  await ws.resolveItem(mockCtx, item, { loadedSkills: ["png2svg"] });
+  const authored = item.checks.filter((c) => c.skill === "png2svg" && !/:load$/.test(c.id));
+  assert.equal(authored.length, 3, `expected 3 authored gate lines from png2svg SKILL.md, got ${authored.length}`);
 });

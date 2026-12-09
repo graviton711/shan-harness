@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import math
 import shutil
 from pathlib import Path
 
 import numpy as np
 import typer
 from PIL import Image
+from scipy import ndimage
 
 from . import compare as cmp
 from .model import Project, load_project, save_project, sha256_file
@@ -90,6 +92,200 @@ def build(project: Path = typer.Argument(..., exists=True, file_okay=False)) -> 
     typer.echo(f"wrote {out / 'current.svg'} ({len(svg)} bytes)")
 
 
+def _geometry_hygiene(proj: Project) -> dict:
+    """Detect staircase/sawtooth path soup that fools aggregate IoU and 1x/4x/16x sharpness.
+
+    Any jagged polygon still has decreasing alpha_mid_fraction at 4x/16x, so
+    validate must also inspect segment geometry: consecutive short L segments
+    forming hairpins (>105 deg reversals) or alternating zig-zag staircases.
+    """
+    min_dim = max(1, min(proj.width, proj.height))
+    short_thresh = max(3.5, 0.005 * min_dim)
+    zig_edge_max = max(14.0, 0.02 * min_dim)
+
+    total_segs = 0
+    total_lines = 0
+    short_lines = 0
+    hairpins = 0
+    zigzags = 0
+    max_nodes = 0
+    offending: list[dict] = []
+
+    for sh in proj.shapes:
+        d = sh.get("d", [])
+        max_nodes = max(max_nodes, len(d))
+        cur = None
+        start = None
+        line_runs: list[list[tuple[float, float, float]]] = []
+        cur_run: list[tuple[float, float, float]] = []
+        sh_short = 0
+        sh_hairpins = 0
+        sh_zigzags = 0
+
+        for seg in d:
+            cmd = seg[0]
+            if cmd == "M":
+                if cur_run:
+                    line_runs.append(cur_run)
+                    cur_run = []
+                cur = start = (float(seg[1]), float(seg[2]))
+            elif cmd == "L":
+                nxt = (float(seg[1]), float(seg[2]))
+                total_segs += 1
+                total_lines += 1
+                if cur is not None:
+                    dx, dy = nxt[0] - cur[0], nxt[1] - cur[1]
+                    length = math.hypot(dx, dy)
+                    if length > 1e-6:
+                        if length < short_thresh:
+                            short_lines += 1
+                            sh_short += 1
+                        cur_run.append((dx, dy, length))
+                cur = nxt
+            elif cmd == "Z":
+                if cur is not None and start is not None:
+                    dx, dy = start[0] - cur[0], start[1] - cur[1]
+                    length = math.hypot(dx, dy)
+                    if length > 1e-6:
+                        total_segs += 1
+                        total_lines += 1
+                        if length < short_thresh:
+                            short_lines += 1
+                            sh_short += 1
+                        cur_run.append((dx, dy, length))
+                if cur_run:
+                    line_runs.append(cur_run)
+                    cur_run = []
+                cur = start
+            elif cmd in ("C", "Q", "A"):
+                if cur_run:
+                    line_runs.append(cur_run)
+                    cur_run = []
+                total_segs += 1
+                cur = (float(seg[-2]), float(seg[-1]))
+        if cur_run:
+            line_runs.append(cur_run)
+
+        for run in line_runs:
+            turns: list[tuple[float, float, float]] = []
+            for i in range(len(run) - 1):
+                dx1, dy1, l1 = run[i]
+                dx2, dy2, l2 = run[i + 1]
+                ang = math.degrees(math.atan2(dx1 * dy2 - dy1 * dx2, dx1 * dx2 + dy1 * dy2))
+                turns.append((ang, l1, l2))
+                if l1 < zig_edge_max and l2 < zig_edge_max and abs(ang) > 105.0:
+                    hairpins += 1
+                    sh_hairpins += 1
+            for i in range(len(turns) - 1):
+                a1, l1, l2 = turns[i]
+                a2, _, l3 = turns[i + 1]
+                if max(l1, l2, l3) < zig_edge_max and abs(a1) > 25.0 and abs(a2) > 25.0 and (a1 * a2 < 0):
+                    zigzags += 1
+                    sh_zigzags += 1
+
+        if sh_hairpins > 0 or sh_zigzags > 2 or sh_short >= 12:
+            offending.append({
+                "id": sh.get("id", "?"),
+                "nodes": len(d),
+                "short_lines": sh_short,
+                "hairpins": sh_hairpins,
+                "zigzags": sh_zigzags,
+            })
+
+    short_frac = round(short_lines / max(1, total_segs), 4)
+    clean = (
+        hairpins == 0
+        and zigzags <= 3
+        and not (short_lines >= 12 and short_frac > 0.25)
+    )
+    return {
+        "geometry_clean": clean,
+        "geometry_stats": {
+            "total_segments": total_segs,
+            "line_segments": total_lines,
+            "max_nodes_per_shape": max_nodes,
+            "short_line_threshold_px": round(short_thresh, 2),
+            "short_line_count": short_lines,
+            "short_line_fraction": short_frac,
+            "sawtooth_hairpins": hairpins,
+            "staircase_zigzags": zigzags,
+            "offending_shapes": offending[:10],
+        },
+    }
+
+
+def _write_zoom_edges(
+    ref: Image.Image,
+    render: Image.Image,
+    svg: str,
+    proj: Project,
+    bg: tuple[int, int, int],
+    out_dir: Path,
+    zoom: int = 4,
+    n_crops: int = 3,
+) -> Path:
+    """Save 4x side-by-side (reference vs true vector render) crops at worst edge regions."""
+    ref_rgb = cmp.composite_over(ref, bg)
+    ren_4x_rgba = render_svg(svg, proj.width * zoom, proj.height * zoom, supersample=1)
+    ren_4x = cmp.composite_over(ren_4x_rgba, bg)
+
+    close = lambda m: ndimage.binary_fill_holes(ndimage.binary_closing(m, np.ones((3, 3))))
+    ref_mask = close(cmp.foreground_mask(ref, bg))
+    ren_mask = close(cmp.foreground_mask(render, bg))
+    ref_edge = cmp.mask_boundary(ref_mask)
+    ren_edge = cmp.mask_boundary(ren_mask)
+
+    h, w = ref_mask.shape
+    crop_sz = max(64, min(140, min(w, h) // 5))
+    half = crop_sz // 2
+
+    score_map = np.zeros((h, w), dtype=float)
+    if ref_edge.any() and ren_edge.any():
+        dt_ref = ndimage.distance_transform_edt(~ref_edge)
+        dt_ren = ndimage.distance_transform_edt(~ren_edge)
+        score_map = np.where(ref_edge, dt_ren, 0.0) + np.where(ren_edge, dt_ref, 0.0)
+    if score_map.max() <= 0.0 and ref_edge.any():
+        score_map = ref_edge.astype(float)
+
+    # Smooth over a small window to find worst edge clusters, then pick spaced centers
+    cluster_score = ndimage.uniform_filter(score_map, size=max(9, crop_sz // 4))
+    flat_idx = np.argsort(cluster_score.ravel())[::-1]
+    centers: list[tuple[int, int]] = []
+    min_sep = crop_sz * 0.85
+    for idx in flat_idx:
+        if cluster_score.ravel()[idx] <= 0.0:
+            break
+        cy, cx = divmod(int(idx), w)
+        if all(math.hypot(cx - ox, cy - oy) >= min_sep for ox, oy in centers):
+            centers.append((cx, cy))
+            if len(centers) >= n_crops:
+                break
+    if not centers:
+        centers = [(w // 2, h // 2)]
+
+    tile_w = crop_sz * zoom
+    tile_h = crop_sz * zoom
+    gap = 6
+    canvas = Image.new("RGB", (tile_w * 2 + gap, tile_h * len(centers) + gap * (len(centers) - 1)), (40, 44, 58))
+    ref_img = Image.fromarray(ref_rgb)
+    ren_4x_img = Image.fromarray(ren_4x)
+
+    for row, (cx, cy) in enumerate(centers):
+        x0 = max(0, min(w - crop_sz, cx - half))
+        y0 = max(0, min(h - crop_sz, cy - half))
+        x1 = x0 + crop_sz
+        y1 = y0 + crop_sz
+        ref_crop = ref_img.crop((x0, y0, x1, y1)).resize((tile_w, tile_h), Image.NEAREST)
+        ren_crop = ren_4x_img.crop((x0 * zoom, y0 * zoom, x1 * zoom, y1 * zoom))
+        y_off = row * (tile_h + gap)
+        canvas.paste(ref_crop, (0, y_off))
+        canvas.paste(ren_crop, (tile_w + gap, y_off))
+
+    out_path = out_dir / "zoom-edges.png"
+    canvas.save(out_path)
+    return out_path
+
+
 @app.command()
 def check(
     project: Path = typer.Argument(..., exists=True, file_okay=False),
@@ -113,8 +309,10 @@ def check(
     out_dir = project / "comparisons" / label
     bg = tuple(proj.background[:3])
     metrics = cmp.compare(ref, render, bg, out_dir=out_dir)
+    _write_zoom_edges(ref, render, svg, proj, bg, out_dir)
     metrics["renderer"] = RENDERER
     metrics["supersample"] = supersample
+    metrics.update(_geometry_hygiene(proj))
     (out_dir / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
     typer.echo(json.dumps(metrics, indent=2))
 
@@ -277,10 +475,11 @@ def validate(project: Path = typer.Argument(..., exists=True, file_okay=False)) 
             np.asarray(img), bgc, bright=name == "white"
         )
 
-    # model complexity
+    # model complexity & path hygiene
     nodes = sum(len(s["d"]) for s in proj.shapes)
     checks["model_path_nodes"] = nodes
     checks["shapes"] = len(proj.shapes)
+    checks.update(_geometry_hygiene(proj))
     checks["semantic_svg"] = svg_stats(svg)
     compact = generate_svg(proj, profile="compact")
     animation = generate_svg(proj, profile="animation")

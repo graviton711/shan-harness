@@ -3,9 +3,14 @@ name: png2svg
 description: Reconstruct a geometric PNG (logo, icon, monogram) as a clean native SVG with exact geometry and gradients, using an analyse -> measure -> model -> check -> residuals iteration loop scored by perceptual metrics. Use when asked to vectorise, trace or convert a PNG/WebP logo to SVG, recreate a logo's geometry, rebuild a logo as editable vector, or produce colour variants of a reconstructed logo. Not for photos, textures, or organic artwork.
 license: MIT
 compatibility: Requires uv and network access on first run. uv provisions Python 3.12+ and caches the script dependencies automatically.
+gate:
+  - png2svg check was run and both the full render/overlay and the 4x zoomed edge crops (comparisons/<label>/zoom-edges.png) were read directly before accepting the mark
+  - png2svg validate passed with geometry_clean true (no sawtooth hairpins, staircase zig-zags, or raw pixel-contour path soup)
+  - edge_dist_mean, edge_dist_p95, and silhouette_iou meet targets or any gap is explicitly stated (texture_std relaxation only applies when metrics.json reports texture_std >= 8.0)
 metadata:
   author: iannuttall
   version: "0.2.0"
+  local-adaptation: zoom-and-hygiene-gates-v1
 ---
 
 # png2svg: geometry-first PNG -> SVG reconstruction
@@ -290,21 +295,34 @@ uv run --no-project "$SKILL/scripts/png2svg_cli.py" residuals work/<name> --labe
 ```
 
 `check` writes `comparisons/r1/`: `reference.png`, `render.png`,
-`overlay.png`, `difference.png` (4x gain), `deltaE.png` (CIEDE2000 heatmap),
-`edge-difference.png` (red = reference boundary, green = render, white =
-coincident) and `metrics.json`.
+`overlay.png`, `zoom-edges.png` (4x side-by-side crops of the worst edge
+clusters: reference left, crisp 4x vector render right), `difference.png`
+(4x gain), `deltaE.png` (CIEDE2000 heatmap), `edge-difference.png` (red =
+reference boundary, green = render, white = coincident) and `metrics.json`
+(including `geometry_clean` and `geometry_stats`).
 
-Read the numbers, then **look at the images**. `residuals` clusters colour
-errors and edge misses into bboxes; fix the model where the clusters are,
-bump the label, repeat.
+Read the numbers, then **look at both `render.png`/`overlay.png` AND
+`zoom-edges.png`**. Full-canvas renders downscale in vision encoders and hide
+1-3 px sawtooth notches and corner spikes; `zoom-edges.png` makes them
+immediately visible. Never accept a mark without inspecting `zoom-edges.png`.
+`residuals` clusters colour errors and edge misses into bboxes; fix the model
+where the clusters are, bump the label, repeat.
 
 Targets: IoU ≥ 0.995, edge mean ≲ 0.2px, edge max ≤ ~1.4px, ΔE2000 mean ≤
-3.0, p95 ≤ 8.0. A well-converged simple logo reaches IoU ~0.997, edge mean
-under 0.15, ΔE mean under 1.
+3.0, p95 ≤ 8.0, and `geometry_clean: true` (zero sawtooth hairpins, ≤ 3
+staircase zig-zags, no micro-chord path soup). A well-converged simple logo
+reaches IoU ~0.997, edge mean under 0.15, ΔE mean under 1.
 
-On a textured source those colour targets are unreachable by anything.
-switch to `deltaE_lowfreq_mean/p95` and accept an IoU nearer 0.93. Check
-`texture_std` before concluding a reconstruction failed.
+On a textured source (`texture_std >= 8.0` in `metrics.json`) those per-pixel
+colour targets are unreachable by anything: switch to
+`deltaE_lowfreq_mean/p95` and accept an IoU nearer 0.93. **Do not claim
+textured-source relaxation when `texture_std < 8.0`** — if `edge_dist_mean`
+is near 1 px on a clean render, the geometry model is wrong, not the source.
+
+Do not bypass `png2svg`'s outline/primitive fitters (`segment_outline`,
+`snap_outline`, `primitives.fit_union`, `curves.fit_bezier_chain`) with raw
+pixel-threshold segmentation + RDP chords + arbitrary line intersections —
+that produces high-node sawtooth path soup that fools aggregate IoU.
 
 Know the noise floors (conventions.md); resampling ringing, renderer
 quarter-pixel quantisation and single-pixel edge quantisation are not yours

@@ -302,9 +302,9 @@ function skillContent(skill) {
 // ---------------------------------------------------------------------------
 
 let skillCache = { at: 0, list: [] };
-async function skillCatalogue(ctx) {
+async function skillCatalogue(ctx, force = false) {
   const ttl = skillCache.list.length ? 300_000 : 10_000;
-  if (Date.now() - skillCache.at < ttl) return skillCache.list;
+  if (!force && Date.now() - skillCache.at < ttl) return skillCache.list;
   try {
     const result = await ctx.skill.list();
     const list = Array.isArray(result) ? result : result?.data ?? result?.items ?? result?.skills ?? [];
@@ -348,7 +348,10 @@ function gateKeyOf(sources) {
 
 async function skillSources(ctx, ids) {
   if (!ids.length) return [];
-  const catalogue = await skillCatalogue(ctx);
+  let catalogue = await skillCatalogue(ctx);
+  if (ids.some((id) => !catalogue.some((entry) => String(entry.id ?? entry.name ?? "") === id))) {
+    catalogue = await skillCatalogue(ctx, true);
+  }
   return ids.map((id) => {
     const skill = catalogue.find((entry) => String(entry.id ?? entry.name ?? "") === id);
     const content = skillContent(skill ?? { id });
