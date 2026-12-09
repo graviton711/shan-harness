@@ -598,7 +598,9 @@ test("visual-ratchet replaces redesign-from-reference with 4 authored gate lines
   const content = readFileSync(newPath, "utf8");
   const gate = ws.authoredGate(content);
   assert.equal(gate.length, 4, `expected 4 authored gate criteria, got ${gate.length}: ${JSON.stringify(gate)}`);
-  assert.ok(!/cloudflare|vercel|stripe|linear|mintlify|raycast|awwwards/i.test(content), "visual-ratchet must stay domain-agnostic (no hardcoded brands)");
+  assert.ok(!/cloudflare|vercel|stripe|linear|mintlify|raycast|awwwards|refulgent/i.test(content), "visual-ratchet must stay domain-agnostic (no hardcoded brands)");
+  assert.ok(/two-turn|prior turn/i.test(content), "visual-ratchet must enforce two-turn read-before-verdict invariant");
+  assert.ok(/tokens\.json/i.test(content) && /mobile/i.test(content), "visual-ratchet must require desktop+mobile and computed tokens.json inspection");
   assert.ok(!/stitch-compare/i.test(content), "visual-ratchet must use native multi-image reading, not a custom PNG stitcher");
   assert.ok(!/spawn an isolated/i.test(content), "visual-ratchet must run comparative review natively without spawning subagents");
 });
@@ -832,6 +834,10 @@ test("contact-sheet captures live HTML animation via CDP, builds labeled contact
     const capMeta = JSON.parse(cap.stdout.trim());
     assert.equal(capMeta.frames, 6, "capture.py must capture requested frame count");
     assert.ok(capMeta.domAnimations >= 1, `expected >= 1 DOM animation, got ${capMeta.domAnimations}`);
+    assert.equal(existsSync(join(framesDir, "tokens.json")), true, "capture.py must write tokens.json");
+    const tokens = JSON.parse(readFileSync(join(framesDir, "tokens.json"), "utf8"));
+    assert.ok(tokens.typography?.body?.fontSize, "tokens.json must capture computed body typography");
+    assert.ok(Array.isArray(tokens.palette?.backgrounds), "tokens.json must capture palette backgrounds");
 
     const bld = spawnSync(
       "python",

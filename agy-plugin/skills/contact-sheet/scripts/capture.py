@@ -3,11 +3,16 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Capture a timed burst of frames + DOM/WAAPI animation timings via Chrome/Edge CDP.
+"""Capture a timed burst of frames, DOM/WAAPI animation timings, and computed CSS design tokens via Chrome/Edge CDP.
 
 Zero external Python dependencies (stdlib only) and zero Playwright/Chromium downloads:
 drives system Chrome, Edge, or Chromium directly via Chrome DevTools Protocol (CDP)
 so in-process screenshots run at ~10-20 FPS without MCP round-trip overhead.
+
+Outputs in --out:
+  frame-NNN.png   timed viewport or clipped PNG frames
+  meta.json       timestamps, viewport, DOM/WAAPI animations, canvases, videos
+  tokens.json     computed typography, palette, borders, radii, shadows, layout widths
 
 Usage:
   python scripts/capture.py --url <url> --out <dir> [options]
@@ -407,6 +412,141 @@ def main() -> None:
             "videos": page_info.get("videos", []),
         }
         (out_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+
+        tokens_js = """
+        (() => {
+          const isVisible = (el) => {
+            if (!el) return false;
+            const cs = getComputedStyle(el);
+            if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          };
+          const toHex = (c) => {
+            if (!c || c === 'transparent' || c === 'rgba(0, 0, 0, 0)') return null;
+            const m = c.match(/^rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)$/);
+            if (!m) return c;
+            const a = m[4] === undefined ? 1 : parseFloat(m[4]);
+            if (a === 0) return null;
+            const hex = '#' + [m[1], m[2], m[3]].map(v => parseInt(v, 10).toString(16).padStart(2, '0')).join('');
+            return a < 0.99 ? `${hex} (a=${a.toFixed(2)})` : hex;
+          };
+          const pickFirst = (sel) => {
+            for (const el of document.querySelectorAll(sel)) {
+              if (isVisible(el)) return el;
+            }
+            return null;
+          };
+          const typoOf = (el) => {
+            if (!el) return null;
+            const cs = getComputedStyle(el);
+            return {
+              fontFamily: cs.fontFamily,
+              fontSize: cs.fontSize,
+              fontWeight: cs.fontWeight,
+              lineHeight: cs.lineHeight,
+              letterSpacing: cs.letterSpacing,
+              color: toHex(cs.color),
+              backgroundColor: toHex(cs.backgroundColor),
+              borderRadius: cs.borderRadius !== '0px' ? cs.borderRadius : undefined,
+              padding: cs.padding !== '0px' ? cs.padding : undefined,
+            };
+          };
+          const typography = {
+            body: typoOf(document.body),
+            h1: typoOf(pickFirst('h1')),
+            h2: typoOf(pickFirst('h2')),
+            h3: typoOf(pickFirst('h3')),
+            p: typoOf(pickFirst('main p, article p, section p, p')),
+            navLink: typoOf(pickFirst('header a, nav a')),
+            button: typoOf(pickFirst('main button, main a[class*="btn"], main a[class*="button"], button')),
+            code: typoOf(pickFirst('pre code, code, pre')),
+          };
+
+          const bgMap = new Map(), fgMap = new Map(), bdMap = new Map(), radMap = new Map(), shMap = new Map();
+          const bump = (map, k) => { if (k) map.set(k, (map.get(k) || 0) + 1); };
+          const all = Array.from(document.querySelectorAll('body, header, nav, main, section, article, aside, footer, div, button, a, input, table, pre, code')).slice(0, 600);
+          for (const el of all) {
+            if (!isVisible(el)) continue;
+            const cs = getComputedStyle(el);
+            bump(bgMap, toHex(cs.backgroundColor));
+            bump(fgMap, toHex(cs.color));
+            if (parseFloat(cs.borderTopWidth) > 0 && cs.borderTopStyle !== 'none') {
+              bump(bdMap, `${cs.borderTopWidth} ${toHex(cs.borderTopColor) || cs.borderTopColor}`);
+            }
+            if (cs.borderRadius && cs.borderRadius !== '0px') bump(radMap, cs.borderRadius);
+            if (cs.boxShadow && cs.boxShadow !== 'none') bump(shMap, cs.boxShadow.slice(0, 120));
+          }
+          const topN = (map, n = 10) => Array.from(map.entries()).sort((a, b) => b[1] - a[1]).slice(0, n).map(([value, count]) => ({ value, count }));
+
+          const containers = [];
+          for (const sel of ['header', 'nav', 'main', 'section', 'footer']) {
+            const el = pickFirst(sel);
+            if (!el) continue;
+            const cs = getComputedStyle(el);
+            const r = el.getBoundingClientRect();
+            containers.push({
+              role: sel,
+              width: Math.round(r.width),
+              height: Math.round(r.height),
+              maxWidth: cs.maxWidth,
+              padding: cs.padding,
+              backgroundColor: toHex(cs.backgroundColor),
+            });
+          }
+
+          const rootVars = {};
+          try {
+            const rootStyle = getComputedStyle(document.documentElement);
+            let n = 0;
+            for (const sheet of Array.from(document.styleSheets)) {
+              let rules;
+              try { rules = sheet.cssRules; } catch { continue; }
+              for (const rule of Array.from(rules || [])) {
+                if (rule.selectorText === ':root' && rule.style) {
+                  for (const prop of Array.from(rule.style)) {
+                    if (prop.startsWith('--') && n < 30) {
+                      const val = rootStyle.getPropertyValue(prop).trim();
+                      if (val) { rootVars[prop] = val.slice(0, 80); n++; }
+                    }
+                  }
+                }
+              }
+            }
+          } catch (_) {}
+
+          return {
+            url: location.href,
+            title: document.title,
+            viewport: [window.innerWidth, window.innerHeight],
+            documentHeight: Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0),
+            typography,
+            palette: {
+              backgrounds: topN(bgMap, 10),
+              text: topN(fgMap, 10),
+              borders: topN(bdMap, 8),
+            },
+            surfaces: {
+              borderRadii: topN(radMap, 8),
+              boxShadows: topN(shMap, 6),
+              containers,
+            },
+            controls: {
+              navLinks: document.querySelectorAll('header a, nav a').length,
+              buttons: document.querySelectorAll('button').length,
+              tables: document.querySelectorAll('table').length,
+              inputs: document.querySelectorAll('input, textarea, select').length,
+              sections: document.querySelectorAll('section').length,
+              svgs: document.querySelectorAll('svg').length,
+            },
+            rootCssVars: rootVars,
+          };
+        })()
+        """
+        tokens = cdp.eval_js(tokens_js)
+        if isinstance(tokens, dict):
+            (out_dir / "tokens.json").write_text(json.dumps(tokens, indent=2) + "\n", encoding="utf-8")
+
         print(
             json.dumps(
                 {
@@ -417,6 +557,7 @@ def main() -> None:
                     "domAnimations": meta["animationCount"],
                     "canvases": len(meta["canvases"]),
                     "videos": len(meta["videos"]),
+                    "tokens": str(out_dir / "tokens.json") if isinstance(tokens, dict) else None,
                 }
             )
         )

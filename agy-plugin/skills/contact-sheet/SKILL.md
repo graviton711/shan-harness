@@ -2,7 +2,7 @@
 name: contact-sheet
 description: Capture live web animations as a labeled multi-frame contact sheet so a vision model can actually see motion (entrance choreography, canvas/WebGL loops, transitions, timing, easing, or motion bugs like snaps, flashes, stutters, and jank). Use BOTH when studying or benchmarking animations on external reference websites (heroes, interactive demos, canvas/WebGL backgrounds) AND when verifying or debugging your own UI animations whenever a single static screenshot is not enough.
 gate:
-  - a timed multi-frame burst was captured via contact-sheet scripts/capture.py (saving frames and meta.json with DOM/WAAPI animation and canvas metadata)
+  - a timed multi-frame burst was captured via contact-sheet scripts/capture.py (saving frames, meta.json, and computed tokens.json)
   - a labeled contact-sheet.png was built via scripts/build_sheet.py and read directly to inspect frame-by-frame motion and timing deltas
 ---
 
@@ -31,7 +31,8 @@ the literal path to this skill directory):
 - `scripts/capture.py` — stdlib-only Python driving system Chrome/Edge/Chromium directly via
   Chrome DevTools Protocol (CDP) at ~10–20 FPS (no Playwright or MCP round-trip latency).
   Captures timed PNG frames plus `meta.json` (`document.getAnimations()` timings, `<canvas>`
-  and `<video>` inventory).
+  and `<video>` inventory) and `tokens.json` (computed typography, palette, borders, radii,
+  shadows, container widths, and `:root` CSS variables).
 - `scripts/build_sheet.py` — Python + Pillow + NumPy (or `uv run --no-project`) motion-aware
   keyframe selector that stitches frames into a labeled `contact-sheet.png` and `motion.json`
   (`motionDetected`, `meanFrameDelta`, `peakPixelDiff`).
@@ -46,8 +47,9 @@ python "<skill-dir>/scripts/capture.py" --url "https://example.com/" --out frame
 python "<skill-dir>/scripts/build_sheet.py" frames/ref-example --select 9 --edges --no-crop
 ```
 
-Then **read `frames/ref-example/contact-sheet.png`** and check `frames/ref-example/meta.json`
-(for CSS/WAAPI durations, easings, and `<canvas>`/`<video>` presence) and `motion.json`.
+Then **read `frames/ref-example/contact-sheet.png`** and inspect `frames/ref-example/tokens.json`
+(computed typography, palette, borders, radii, layout widths), `meta.json` (CSS/WAAPI durations,
+easings, `<canvas>`/`<video>` presence), and `motion.json`.
 
 ## Mode B — Debugging or verifying a specific UI transition
 
