@@ -1,7 +1,30 @@
 {
   "name": "shan-harness",
   "version": "1.0.0",
-  "description": "Portable one-command agent harness for OpenCode and Antigravity (agy CLI)",
+  "description": "One-command agent harness for OpenCode and Antigravity (agy CLI): 107 agent skills, AGENTS.md, and lifecycle guardrail plugins/hooks — pack, install/sync, and doctor.",
+  "keywords": [
+    "opencode",
+    "antigravity",
+    "ai-agents",
+    "agent-skills",
+    "coding-agents",
+    "agents-md",
+    "mcp",
+    "harness",
+    "cli",
+    "skills",
+    "llm",
+    "developer-tools"
+  ],
+  "homepage": "https://github.com/graviton711/shan-harness#readme",
+  "bugs": {
+    "url": "https://github.com/graviton711/shan-harness/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/graviton711/shan-harness.git"
+  },
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=20"
