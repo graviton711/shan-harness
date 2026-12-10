@@ -4,7 +4,6 @@
 [![GitHub forks](https://img.shields.io/github/forks/graviton711/shan-harness?style=flat)](https://github.com/graviton711/shan-harness/network/members)
 [![License: MIT](https://img.shields.io/github/license/graviton711/shan-harness)](LICENSE)
 [![npm version](https://img.shields.io/npm/v/shan-harness)](https://www.npmjs.com/package/shan-harness)
-[![npm downloads](https://img.shields.io/npm/dm/shan-harness)](https://www.npmjs.com/package/shan-harness)
 ![Node](https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white)
 
 **One-command agent harness for [OpenCode](https://opencode.ai) and Antigravity (`agy` CLI)** — 107 agent skills, `AGENTS.md`, and lifecycle guardrail plugins/hooks, installed and kept in sync on both runtimes. Your agents keep their plan, skills, and evidence frontier after compaction, and cannot close a todo or stop a turn without them.
