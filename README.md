@@ -3,6 +3,8 @@
 [![GitHub stars](https://img.shields.io/github/stars/graviton711/shan-harness?style=flat&color=yellow)](https://github.com/graviton711/shan-harness/stargazers)
 [![GitHub forks](https://img.shields.io/github/forks/graviton711/shan-harness?style=flat)](https://github.com/graviton711/shan-harness/network/members)
 [![License: MIT](https://img.shields.io/github/license/graviton711/shan-harness)](LICENSE)
+[![npm version](https://img.shields.io/npm/v/shan-harness)](https://www.npmjs.com/package/shan-harness)
+[![npm downloads](https://img.shields.io/npm/dm/shan-harness)](https://www.npmjs.com/package/shan-harness)
 ![Node](https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white)
 
 **One-command agent harness for [OpenCode](https://opencode.ai) and Antigravity (`agy` CLI)** — 107 agent skills, `AGENTS.md`, and lifecycle guardrail plugins/hooks, installed and kept in sync on both runtimes. Your agents keep their plan, skills, and evidence frontier after compaction, and cannot close a todo or stop a turn without them.
@@ -12,6 +14,8 @@ npx --yes --allow-git=all github:graviton711/shan-harness install --target both
 ```
 
 Requires Node ≥ 20. `install` syncs the OpenCode config and installs the Antigravity plugin, backs up overwritten or pruned files by default, ensures the `@opencode/browse` MCP server is installed and wired, and never touches `.secrets/`.
+
+Prefer npm? The same bundle is published as [`shan-harness` on npm](https://www.npmjs.com/package/shan-harness): `npx --yes shan-harness install --target both`.
 
 ## Table of Contents
 

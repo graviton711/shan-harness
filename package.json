@@ -1,6 +1,6 @@
 {
   "name": "shan-harness",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "One-command agent harness for OpenCode and Antigravity (agy CLI): 107 agent skills, AGENTS.md, and lifecycle guardrail plugins/hooks — pack, install/sync, and doctor.",
   "keywords": [
     "opencode",
