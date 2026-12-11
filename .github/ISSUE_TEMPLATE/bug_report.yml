@@ -1,0 +1,55 @@
+name: Bug report
+description: Report an install, sync, or guardrail problem
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. For setup questions, use Discussions instead.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Include the command you ran and its output.
+      placeholder: "npx --yes --allow-git=all github:graviton711/shan-harness install --target both"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: dropdown
+    id: target
+    attributes:
+      label: Install target
+      options:
+        - both
+        - opencode
+        - agy
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: The npm version, or the commit SHA you installed from.
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS and Node version
+      placeholder: "Windows 11, Node 22.12"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Remove secrets and API keys before pasting.
+      render: shell
+    validations:
+      required: false
