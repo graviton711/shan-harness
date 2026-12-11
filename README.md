@@ -6,15 +6,15 @@
 [![npm version](https://img.shields.io/npm/v/shan-harness)](https://www.npmjs.com/package/shan-harness)
 ![Node](https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white)
 
-**One-command agent harness for [OpenCode](https://opencode.ai) and Antigravity (`agy` CLI)** — 107 agent skills, `AGENTS.md`, and lifecycle guardrail plugins/hooks, installed and kept in sync on both runtimes. Your agents keep their plan, skills, and evidence frontier after compaction, and cannot close a todo or stop a turn without them.
+shan-harness is an agent harness for [OpenCode](https://opencode.ai) and Antigravity (`agy` CLI). It installs 107 agent skills, `AGENTS.md`, and lifecycle guardrail plugins and hooks, and keeps them in sync on both runtimes.
 
 ```bash
 npx --yes --allow-git=all github:graviton711/shan-harness install --target both
 ```
 
-Requires Node ≥ 20. `install` syncs the OpenCode config and installs the Antigravity plugin, backs up overwritten or pruned files by default, ensures the `@opencode/browse` MCP server is installed and wired, and never touches `.secrets/`.
+Requires Node ≥ 20. `install` syncs the OpenCode config, installs the Antigravity plugin, backs up overwritten or pruned files by default, installs and wires the `@opencode/browse` MCP server, and leaves `.secrets/` untouched.
 
-Prefer npm? The same bundle is published as [`shan-harness` on npm](https://www.npmjs.com/package/shan-harness): `npx --yes shan-harness install --target both`.
+The same bundle is also published on npm as [`shan-harness`](https://www.npmjs.com/package/shan-harness), so `npx --yes shan-harness install --target both` works too.
 
 ## Table of Contents
 
@@ -28,15 +28,15 @@ Prefer npm? The same bundle is published as [`shan-harness` on npm](https://www.
 
 ## Why shan-harness
 
-A todo written into the system prompt sits at the start of a long context and loses to the last tool result when the next action is chosen; after compaction it may be gone entirely. Agents also stop early — after baseline checks pass on an open-ended goal, or with an offer to do the next step instead of doing it — and mark work complete on a chat claim alone.
+A todo written into the system prompt sits at the start of a long context and loses to the last tool result when the next action is chosen; after compaction it may be gone entirely. Agents also stop early (after baseline checks pass on an open-ended goal, or with an offer to do the next step instead of doing it) and mark work complete on a chat claim alone.
 
-shan-harness packages the guardrails that fix those three failure modes, for OpenCode and Antigravity alike:
+shan-harness adds three guardrails for both runtimes:
 
-- **`work-state`** keeps the current todo item and its skill gate in the hot part of every request and in tool-result footers. Each item binds its skills with `[skills: id, …]` (or `[skills: none]`); a skill's authored `gate:` frontmatter becomes observable completion criteria, and every completion claim is audited against the tool log by `gemini-decision-1` before it is accepted. Unproven claims stay `in_progress`. See [`opencode/docs/work-state.md`](opencode/docs/work-state.md).
-- **`follow-through`** blocks premature stops: when a turn ends with work left open inside the user's request — including open-ended improvement goals stopped at baseline hygiene checks — it injects one concrete, authorized next step instead of ending the turn. It fails open when the decision API is unavailable.
-- **`temporal-context` + `skill-router`** inject the current date and a standing skill-loading rule into every request, and re-name the skills used before a compaction so they can be reloaded.
+- `work-state` keeps the current todo item and its skill gate in the hot part of every request and in tool-result footers. Each item binds its skills with `[skills: id, …]` (or `[skills: none]`); a skill's authored `gate:` frontmatter becomes observable completion criteria, and every completion claim is audited against the tool log by `gemini-decision-1` before it is accepted. Unproven claims stay `in_progress`.
+- `follow-through` blocks premature stops: when a turn ends with work left open inside the user's request (including open-ended improvement goals stopped at baseline hygiene checks), it injects one concrete, authorized next step instead of ending the turn. It fails open when the decision API is unavailable.
+- `temporal-context` and `skill-router` inject the current date and a standing skill-loading rule into every request, and re-name the skills used before a compaction so they can be reloaded.
 
-One bundle, written once: skills live in a single shared `agy-plugin/skills/` directory (flattened by skill id) and are installed to both runtimes; `AGENTS.md` is byte-identical in `opencode/AGENTS.md` and `agy-plugin/rules/AGENTS.md`.
+Skills live in one shared directory, `agy-plugin/skills/`, flattened by skill id and installed to both runtimes. `AGENTS.md` is byte-identical in `opencode/AGENTS.md` and `agy-plugin/rules/AGENTS.md`.
 
 ## What's inside
 
@@ -46,14 +46,12 @@ One bundle, written once: skills live in a single shared `agy-plugin/skills/` di
 | OpenCode plugins | 4 | `work-state`, `follow-through`, `temporal-context`, `skill-router` |
 | Antigravity hooks | 3 (+ shared `common.mjs`) | `SessionStart`, `PostToolUse`/`PreInvocation`, and `Stop` lifecycle hooks |
 | Commands | 1 | `/impeccable` |
-| References | 7 | Checklists: accessibility, definition of done, observability, orchestration, performance, security, testing |
-| Docs | 2 | `work-state.md`, `tokenharbor.md` |
 
 Layout:
 
-- `bin/shan-harness.mjs` — zero-dependency Node CLI (`pack`, `install`, `doctor`).
-- `opencode/` — OpenCode bundle (`AGENTS.md`, `plugins/`, `commands/`, `references/`, `docs/`, `opencode.template.json`).
-- `agy-plugin/` — native Antigravity plugin bundle (`plugin.json`, `mcp_config.json`, `rules/AGENTS.md`, shared `skills/<name>/SKILL.md`, `hooks.json`, `hooks/*.mjs`).
+- `bin/shan-harness.mjs`: zero-dependency Node CLI (`pack`, `install`, `doctor`).
+- `opencode/`: OpenCode bundle (`AGENTS.md`, `plugins/`, `commands/`, `opencode.template.json`).
+- `agy-plugin/`: native Antigravity plugin bundle (`plugin.json`, `mcp_config.json`, `rules/AGENTS.md`, shared `skills/<name>/SKILL.md`, `hooks.json`, `hooks/*.mjs`).
 
 ## Install
 
@@ -99,10 +97,10 @@ When `agy` holds a directory lock on Windows (it does while running), `install -
 
 ## Commands
 
-- **`pack [--source <opencode-dir>] [--agents <path>]`** — snapshots `~/.config/opencode` (excluding `.secrets/`, archives, and machine-specific paths) and `AGENTS.md` (prioritizing `<source>/AGENTS.md`) into `opencode/`, sanitizes the browse MCP binary path and home directory in `opencode.json` into a portable template, then rebuilds `agy-plugin/rules/AGENTS.md` and flattens nested skills into `agy-plugin/skills/`. Duplicate skill ids are an error, not a silent overwrite.
-- **`install`** — see [Install](#install) above.
-- **`doctor`** — checks installed files, plugin JS syntax, secret key presence across OpenCode and Antigravity `.secrets/` paths (without printing values), and runs `agy plugin validate` if `agy` is installed.
-- **`npm test`** — runs the zero-dependency regression suite (`test/harness.test.mjs`) covering OpenCode plugins, Antigravity hooks, and the CLI.
+- `pack [--source <opencode-dir>] [--agents <path>]`: snapshots `~/.config/opencode` (excluding `.secrets/`, archives, and machine-specific paths) and `AGENTS.md` (prioritizing `<source>/AGENTS.md`) into `opencode/`, sanitizes the browse MCP binary path and home directory in `opencode.json` into a portable template, then rebuilds `agy-plugin/rules/AGENTS.md` and flattens nested skills into `agy-plugin/skills/`. Duplicate skill ids are an error, not a silent overwrite.
+- `install`: see [Install](#install) above.
+- `doctor`: checks installed files, plugin JS syntax, secret key presence across OpenCode and Antigravity `.secrets/` paths (without printing values), and runs `agy plugin validate` if `agy` is installed.
+- `npm test`: runs the zero-dependency regression suite (`test/harness.test.mjs`) covering OpenCode plugins, Antigravity hooks, and the CLI.
 
 ## OpenCode vs Antigravity (`agy`) plugin mapping
 
@@ -126,4 +124,4 @@ npm run doctor        # syntax, secret-leak, and parity checks
 node bin/shan-harness.mjs pack   # re-snapshot your ~/.config/opencode into this repo
 ```
 
-The bundle in `opencode/` and `agy-plugin/` is the installed state; substantive behavior changes belong in the plugins/hooks under version control here, with `npm test` green, before re-packing.
+Edit the plugins and hooks in this repo, run `npm test`, then re-pack a snapshot of your config into the bundle here.

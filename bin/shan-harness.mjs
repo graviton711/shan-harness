@@ -20,7 +20,7 @@ const OPENCODE_BUNDLE = join(REPO_ROOT, "opencode");
 const AGY_BUNDLE = join(REPO_ROOT, "agy-plugin");
 const DEFAULT_OPENCODE_DIR = join(homedir(), ".config", "opencode");
 const DEFAULT_AGY_PLUGINS_DIR = join(homedir(), ".gemini", "config", "plugins");
-const OPENCODE_DIRS = ["plugins", "agents", "commands", "references", "docs"];
+const OPENCODE_DIRS = ["plugins", "agents", "commands"];
 const SHARED_SKILLS = join(AGY_BUNDLE, "skills");
 
 const VALUE_FLAGS = new Set(["source", "agents", "target", "dest", "project"]);
@@ -89,25 +89,30 @@ function listFiles(dir, ignoreNames = new Set([".git", "node_modules", ".secrets
 }
 
 function sanitizeOpencodeConfig(rawText) {
-  const home = homedir();
-  const escapedHome = home.replace(/\\/g, "\\\\");
   const cfg = JSON.parse(rawText);
-  if (cfg.mcp?.servers?.browse) {
-    // Replace machine-specific browse binary path with a portable marker resolved on install.
-    cfg.mcp.servers.browse = {
-      type: "local",
-      command: ["{{BROWSE_BIN}}", "mcp"],
-      cwd: "{{HOME}}",
-      pool: true,
-      environment: {
-        OPENCODE_BROWSER_RUNTIME: "auto-update",
+  // The template seeds a fresh OpenCode config, so it carries only what the
+  // harness needs: the todo tool and the browse MCP server. Personal providers,
+  // models and other MCP servers stay in the user's own opencode.json.
+  const template = {
+    $schema: cfg.$schema || "https://opencode.ai/config.json",
+    experimental: {
+      todo: true,
+    },
+    mcp: {
+      servers: {
+        browse: {
+          type: "local",
+          command: ["{{BROWSE_BIN}}", "mcp"],
+          cwd: "{{HOME}}",
+          pool: true,
+          environment: {
+            OPENCODE_BROWSER_RUNTIME: "auto-update",
+          },
+        },
       },
-    };
-  }
-  const serialized = JSON.stringify(cfg, null, 4)
-    .replaceAll(escapedHome, () => "{{HOME}}")
-    .replaceAll(home, () => "{{HOME}}");
-  return serialized + "\n";
+    },
+  };
+  return JSON.stringify(template, null, 4) + "\n";
 }
 
 function resolveBrowseCommand() {

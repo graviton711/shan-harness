@@ -22,7 +22,6 @@
 //   tool.hook("execute.after")        merge todowrite, audit on claim
 //   session.hook("experimental.idle") audit semantic checks
 //
-// Docs: ~/.config/opencode/docs/work-state.md
 // Trace: %TEMP%/work-state.log
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
