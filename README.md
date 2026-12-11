@@ -1,12 +1,13 @@
 # shan-harness
 
 [![CI](https://github.com/graviton711/shan-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/graviton711/shan-harness/actions/workflows/ci.yml)
-[![npm version](https://img.shields.io/npm/v/shan-harness)](https://www.npmjs.com/package/shan-harness)
 [![License: MIT](https://img.shields.io/github/license/graviton711/shan-harness)](LICENSE)
 [![GitHub stars](https://img.shields.io/github/stars/graviton711/shan-harness?style=flat&color=yellow)](https://github.com/graviton711/shan-harness/stargazers)
 ![Node](https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white)
 
-Your coding agent forgets the plan after compaction and calls work done before the evidence exists. shan-harness is an agent harness for [OpenCode](https://opencode.ai) and Antigravity (`agy` CLI) that keeps the current todo, its skill gates, and the proof behind each completion claim in front of the model.
+**Your coding agent forgets the plan after compaction and calls work done before the evidence exists.**
+
+shan-harness is an agent harness for [OpenCode](https://opencode.ai) and Antigravity (`agy` CLI) that keeps the current todo, its skill gates, and the proof behind each completion claim in front of the model.
 
 ```bash
 npx --yes --allow-git=all github:graviton711/shan-harness install --target both
@@ -14,7 +15,7 @@ npx --yes --allow-git=all github:graviton711/shan-harness install --target both
 
 Requires Node ≥ 20. The installer syncs 107 skills, `AGENTS.md`, four OpenCode plugins, and three Antigravity hooks; backs up every file it overwrites or prunes; wires the `@opencode/browse` MCP server; and leaves `.secrets/` untouched.
 
-`shan-harness` is also on npm. The current npm release is `1.0.1`, which predates this bundle, so install from GitHub until the next release.
+> **Do not install from npm yet.** The published `shan-harness@1.0.1` predates this cleanup and copies old config files. Use the GitHub command above until `1.0.2` is published. See the [FAQ](#faq).
 
 ## Table of Contents
 
@@ -46,7 +47,7 @@ Skills live in one shared directory, `agy-plugin/skills/`, flattened by skill id
 The footer rides on tool results, so the current gate stays visible after the planning message has scrolled away:
 
 ```text
-⟨work 2/7 · gate 1/3 · audited 21s ago · next: state the position in the item⟩
+⟨work 2/7 · gate 1/3 · audited 21s ago · next: run the failing test first⟩
 ```
 
 The same state is injected as a `<work-state>` message in the request. A completion claim is audited against the gate, and an unmet line keeps the item `in_progress`.
@@ -137,7 +138,7 @@ Secrets are never packed into this repository or installed over. For `follow-thr
 
 **Does it send my code anywhere?** Only the completion audits send data, and only when a decision key is configured. The request contains the current todo and excerpts of recent tool results, which can include code the agent read. Without a key, both audit plugins fail open.
 
-**Why does npm lag the repository?** The latest published version is `1.0.1`, which predates the bundle cleanup. The GitHub install command is the current path; npm catches up when `1.0.2` is published.
+**Can I install from npm?** Not yet. The latest published version is `1.0.1`, which predates the bundle cleanup and installs the old `docs/`, `references/`, and config template. Use the GitHub install command; `1.0.2` will replace it.
 
 **How do I update?** Re-run the install command. The sync is idempotent and prunes stale managed files.
 
