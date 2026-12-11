@@ -15,8 +15,6 @@ npx --yes --allow-git=all github:graviton711/shan-harness install --target both
 
 Requires Node ≥ 20. The installer syncs 107 skills, `AGENTS.md`, four OpenCode plugins, and three Antigravity hooks; backs up every file it overwrites or prunes; wires the `@opencode/browse` MCP server; and leaves `.secrets/` untouched.
 
-> **Do not install from npm yet.** The published `shan-harness@1.0.1` predates this cleanup and copies old config files. Use the GitHub command above until `1.0.2` is published. See the [FAQ](#faq).
-
 ## Table of Contents
 
 - [Why shan-harness](#why-shan-harness)
@@ -76,6 +74,8 @@ npx --yes --allow-git=all github:graviton711/shan-harness install --target both
 ```
 
 `--target` defaults to `both`, so plain `install` is enough.
+
+> **Use the GitHub command, not npm.** The published `shan-harness@1.0.1` predates this cleanup and copies old config files; `1.0.2` will replace it. See the [FAQ](#faq).
 
 ### From a local clone
 
