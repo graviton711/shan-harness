@@ -11,7 +11,7 @@
 shan-harness is an agent harness for [OpenCode](https://opencode.ai) and Antigravity (`agy` CLI) that keeps the current todo, its skill gates, and the proof behind each completion claim in front of the model.
 
 ```bash
-npx --yes --allow-git=all github:graviton711/shan-harness install --target both
+npx --yes shan-harness install --target both
 ```
 
 Requires Node ≥ 20. The installer syncs 107 skills, `AGENTS.md`, four OpenCode plugins, and three Antigravity hooks; backs up every file it overwrites or prunes; wires the `@opencode/browse` MCP server; and leaves `.secrets/` untouched.
@@ -71,20 +71,26 @@ Layout:
 ### Both OpenCode and Antigravity (default)
 
 ```bash
-npx --yes --allow-git=all github:graviton711/shan-harness install --target both
+npx --yes shan-harness install --target both
 ```
 
 `--target` defaults to `both`, so plain `install` is enough.
 
-> **Use the GitHub command, not npm.** The published npm `shan-harness@1.0.1` predates this cleanup and copies old config files; npm `1.0.2` will replace it. See the [FAQ](#faq).
+> **Use npm `1.0.2+`.** npm `1.0.1` predates the bundle cleanup, copies old config files, and is deprecated. To pin the version, see below.
 
 ### Pinned to the latest release
+
+```bash
+npx --yes shan-harness@1.0.2 install --target both
+```
+
+Or install straight from the tagged source:
 
 ```bash
 npx --yes --allow-git=all github:graviton711/shan-harness#v1.0.2 install --target both
 ```
 
-The `v1.0.2` tag is the current GitHub release, so this command installs the same bundle every time.
+The `v1.0.2` tag and the npm `1.0.2` tarball install the same managed files.
 
 ### From a local clone
 
@@ -147,7 +153,7 @@ Secrets are never packed into this repository or installed over. For `follow-thr
 
 **Does it send my code anywhere?** Only the completion audits send data, and only when a decision key is configured. The request contains the current todo and excerpts of recent tool results, which can include code the agent read. Without a key, both audit plugins fail open.
 
-**Can I install from npm?** Not yet. The latest npm version is `1.0.1`, which predates the bundle cleanup and installs the old `docs/`, `references/`, and config template. Use the GitHub install command; npm `1.0.2` will replace it.
+**Can I install from npm?** Yes, on `1.0.2+`: `npx --yes shan-harness install`. Do not use `1.0.1`; it predates the bundle cleanup, copies the old `docs/`, `references/`, and config template, and is deprecated.
 
 **How do I update?** Re-run the install command. The sync is idempotent and prunes stale managed files.
 
