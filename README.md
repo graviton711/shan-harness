@@ -1,6 +1,7 @@
 # shan-harness
 
 [![CI](https://github.com/graviton711/shan-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/graviton711/shan-harness/actions/workflows/ci.yml)
+[![GitHub release](https://img.shields.io/github/v/release/graviton711/shan-harness)](https://github.com/graviton711/shan-harness/releases/latest)
 [![License: MIT](https://img.shields.io/github/license/graviton711/shan-harness)](LICENSE)
 [![GitHub stars](https://img.shields.io/github/stars/graviton711/shan-harness?style=flat&color=yellow)](https://github.com/graviton711/shan-harness/stargazers)
 ![Node](https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white)
@@ -75,7 +76,15 @@ npx --yes --allow-git=all github:graviton711/shan-harness install --target both
 
 `--target` defaults to `both`, so plain `install` is enough.
 
-> **Use the GitHub command, not npm.** The published `shan-harness@1.0.1` predates this cleanup and copies old config files; `1.0.2` will replace it. See the [FAQ](#faq).
+> **Use the GitHub command, not npm.** The published npm `shan-harness@1.0.1` predates this cleanup and copies old config files; npm `1.0.2` will replace it. See the [FAQ](#faq).
+
+### Pinned to the latest release
+
+```bash
+npx --yes --allow-git=all github:graviton711/shan-harness#v1.0.2 install --target both
+```
+
+The `v1.0.2` tag is the current GitHub release, so this command installs the same bundle every time.
 
 ### From a local clone
 
@@ -138,7 +147,7 @@ Secrets are never packed into this repository or installed over. For `follow-thr
 
 **Does it send my code anywhere?** Only the completion audits send data, and only when a decision key is configured. The request contains the current todo and excerpts of recent tool results, which can include code the agent read. Without a key, both audit plugins fail open.
 
-**Can I install from npm?** Not yet. The latest published version is `1.0.1`, which predates the bundle cleanup and installs the old `docs/`, `references/`, and config template. Use the GitHub install command; `1.0.2` will replace it.
+**Can I install from npm?** Not yet. The latest npm version is `1.0.1`, which predates the bundle cleanup and installs the old `docs/`, `references/`, and config template. Use the GitHub install command; npm `1.0.2` will replace it.
 
 **How do I update?** Re-run the install command. The sync is idempotent and prunes stale managed files.
 
