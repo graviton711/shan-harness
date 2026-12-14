@@ -36,7 +36,7 @@ A todo written into the system prompt sits at the start of a long context. When 
 shan-harness adds three guardrails to both runtimes:
 
 - `work-state` keeps the current todo item and its skill gate in the hot part of every request and in tool-result footers. Each item binds its skills with `[skills: id, …]` (or `[skills: none]`); a skill's authored `gate:` frontmatter becomes observable completion criteria, and every completion claim is audited against the tool log by `gemini-decision-1` before it is accepted. Unproven claims stay `in_progress`.
-- `follow-through` blocks premature stops. When a turn ends with work left open inside the user's request, including open-ended improvement goals stopped at baseline hygiene checks, it injects one concrete, authorized next step instead of ending the turn. It fails open when the decision API is unavailable.
+- `follow-through` blocks premature stops. When a turn ends with work left open inside the user's request, including open-ended improvement goals stopped at baseline hygiene checks, it injects one concrete, authorized next step instead of ending the turn. It keeps judging turns whose original user message was removed by a mid-turn compaction, using the latest compaction summary as the request anchor. It fails open when the decision API is unavailable.
 - `temporal-context` and `skill-router` inject the current date and a standing skill-loading rule into every request, and re-name the skills used before a compaction so they can be reloaded.
 
 Skills live in one shared directory, `agy-plugin/skills/`, flattened by skill id and installed to both runtimes. `AGENTS.md` is byte-identical in `opencode/AGENTS.md` and `agy-plugin/rules/AGENTS.md`.

@@ -314,6 +314,100 @@ test("follow-through: nextStep parses markdown-fenced JSON", async () => {
   }
 });
 
+test("follow-through: continues after compaction removed the user message from the active context", async () => {
+  const origFetch = globalThis.fetch;
+  const origKey = process.env.GEMINI_DECISION_API_KEY;
+  process.env.GEMINI_DECISION_API_KEY = "test-fake-key";
+  let sentBody = "";
+  globalThis.fetch = async (_url, init) => {
+    sentBody = init.body;
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ answers: { left_open: { noul: 0.9 }, can_advance: { noul: 0.9 }, user_blocked: { noul: 0.05 } } }),
+    };
+  };
+  try {
+    let syntheticPayload = null;
+    let idleHook;
+    const mockCtx = {
+      rpc: () => ({ get: async () => null }),
+      session: {
+        hook: async (name, fn) => { if (name === "experimental.idle") idleHook = fn; return { dispose() {} }; },
+        context: async () => [
+          {
+            type: "compaction",
+            id: "c1",
+            summary: "## Objective\n- The user asked to fix all bugs and run the tests.",
+          },
+          {
+            type: "assistant",
+            id: "a2",
+            finish: "stop",
+            agent: "build",
+            content: [
+              { type: "text", text: "Fixed one file; tests still need to run." },
+              { type: "tool", name: "edit", state: { status: "completed" } },
+            ],
+          },
+        ],
+        get: async () => ({ agent: "build", parentID: null }),
+        generate: async () => ({ text: '{"action":"continue","next_step":"Run npm test to verify the fix"}' }),
+        synthetic: async (p) => { syntheticPayload = p; },
+      },
+    };
+    const dispose = await ftPlugin.setup(mockCtx);
+    await idleHook({ sessionID: "ses_ft_compacted", background: undefined });
+    await dispose();
+    assert.ok(String(sentBody).includes("fix all bugs and run the tests"), "decision input must use the compaction summary as the request anchor");
+    assert.ok(syntheticPayload && syntheticPayload.text.includes("Run npm test"), `expected continuation after compaction, got: ${JSON.stringify(syntheticPayload)}`);
+    assert.equal(syntheticPayload.metadata.userMessageID, "c1", "synthetic continuation must carry a stable turn anchor for dedupe");
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origKey === undefined) delete process.env.GEMINI_DECISION_API_KEY;
+    else process.env.GEMINI_DECISION_API_KEY = origKey;
+  }
+});
+
+test("follow-through: compacted epoch that already holds a follow-through synthetic is left alone", async () => {
+  let fetchCalls = 0;
+  let syntheticPayload = null;
+  let idleHook;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    fetchCalls++;
+    return { ok: true, status: 200, json: async () => ({ answers: {} }) };
+  };
+  try {
+    const mockCtx = {
+      rpc: () => ({ get: async () => null }),
+      session: {
+        hook: async (name, fn) => { if (name === "experimental.idle") idleHook = fn; return { dispose() {} }; },
+        context: async () => [
+          { type: "compaction", id: "c1", summary: "## Objective\n- The user asked to fix all bugs." },
+          {
+            type: "synthetic",
+            id: "s1",
+            metadata: { source: "user.follow-through", userMessageID: "c1" },
+            text: "Review the latest user request again.",
+          },
+          { type: "assistant", id: "a2", finish: "stop", agent: "build", content: [{ type: "text", text: "Done." }] },
+        ],
+        get: async () => ({ agent: "build", parentID: null }),
+        generate: async () => ({ text: '{"action":"continue","next_step":"Run npm test"}' }),
+        synthetic: async (p) => { syntheticPayload = p; },
+      },
+    };
+    const dispose = await ftPlugin.setup(mockCtx);
+    await idleHook({ sessionID: "ses_ft_compacted_done", background: undefined });
+    await dispose();
+    assert.equal(fetchCalls, 0, "an epoch that already received a synthetic must not call the decision API again");
+    assert.equal(syntheticPayload, null, "an epoch that already received a synthetic must not inject again");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
 test("follow-through: shouldContinue redacts secrets and returns immediately if signal already aborted on 429", async () => {
   const origFetch = globalThis.fetch;
   const origKey = process.env.GEMINI_DECISION_API_KEY;

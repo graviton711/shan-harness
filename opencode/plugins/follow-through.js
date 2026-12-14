@@ -164,14 +164,26 @@ export async function shouldContinue(user, last, tools, signal, label = "?") {
 }
 
 // Structural candidate: the shape of a stopped turn, with no content judgement.
+// ctx.session.context() returns only the active epoch (messages after the last
+// compaction), so a turn that crossed a compaction has no user message left.
+// Anchor that epoch on its compaction summary instead of skipping the guard.
 function findCandidate(history) {
-  const start = history.findLastIndex((message) => message.type === "user")
-  if (start === -1) return
-  const user = history[start]
-  if (!user.id || explicitStop.test(user.text?.trim() ?? "")) return
+  let start = history.findLastIndex((message) => message.type === "user")
+  let compacted = false
+  if (start === -1) {
+    start = history.findLastIndex((message) => message.type === "compaction")
+    if (start === -1) return
+    compacted = true
+  }
+  const anchor = history[start]
+  const text = compacted ? anchor.summary : anchor.text
+  if (!anchor.id || !String(text ?? "").trim() || explicitStop.test(String(text ?? "").trim())) return
 
   const turn = history.slice(start + 1)
-  if (turn.some((message) => message.metadata?.source === SOURCE && message.metadata.userMessageID === user.id)) return
+  // A compacted epoch is only usable while it is a pure assistant continuation.
+  // A synthetic or shell message after the marker means something else owns it.
+  if (compacted && turn.some((message) => message.type === "synthetic" || message.type === "shell")) return
+  if (turn.some((message) => message.metadata?.source === SOURCE && message.metadata.userMessageID === anchor.id)) return
 
   const replies = turn.filter((message) => message.type === "assistant")
   const last = replies.at(-1)
@@ -182,7 +194,7 @@ function findCandidate(history) {
   if (tools.some((part) => /(?:^|[._/-])(?:question|ask_user|ask_user_question|request_user_input)$/iu.test(part.name))) return
 
   if (!lastText(last).trim()) return
-  return { user, last, tools }
+  return { user: compacted ? { id: anchor.id, text } : anchor, last, tools, compacted }
 }
 
 function nextStep(response) {
@@ -226,6 +238,7 @@ export default {
         const goal = await goalClient.get({ sessionID }, { signal })
         if (goal && goal.status !== "complete") return
         if (signal.aborted) return
+        if (candidate.compacted) trace(`[${String(sessionID).slice(0, 13)}] compacted anchor ${String(candidate.user.id).slice(0, 13)}`)
 
         // The model decides whether work is really left open (replaces the old regex heuristics).
         const decision = await shouldContinue(candidate.user, candidate.last, candidate.tools, signal, sessionID)
