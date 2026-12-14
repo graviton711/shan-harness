@@ -13,7 +13,7 @@ shan-harness is an agent harness for [OpenCode](https://opencode.ai) and Antigra
 npx --yes --allow-git=root github:graviton711/shan-harness install
 ```
 
-Node 20 or newer. The command includes `--allow-git=root` because npm 12 blocks git dependencies by default; npm 11.9 and newer accept the flag, and npm 11.8 and older do not need it. It defaults to `--target both` and installs the OpenCode bundle and the Antigravity plugin. If `npx shan-harness` resolves to an older published release, use the GitHub command above; it installs the current default branch.
+Node 20 or newer. The command includes `--allow-git=root` because npm 12 blocks git dependencies by default; npm 11.9 and newer accept the flag, and npm 11.8 and older do not need it. It defaults to `--target both` and installs the OpenCode bundle and the Antigravity plugin. The published package is also available: `npx --yes shan-harness@1.0.3 install`.
 
 ![The work-state gate rejects a completion claim, then accepts it after npm test runs](assets/guardrail-demo.gif)
 
