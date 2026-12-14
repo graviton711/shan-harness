@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -645,19 +646,21 @@ test("hooks.json: hook timeouts exceed worst-case askDecisions budget", () => {
 // 5. shan-harness.mjs CLI tests
 // ---------------------------------------------------------------------------
 
-test("shan-harness CLI: parseArgs rejects missing flag values and installOpenCode prunes stale managed files", () => {
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+
+test("shan-harness CLI: parseArgs rejects missing flag values and install leaves unmanaged files alone", () => {
   // 1. Missing value for --dest followed by --dry-run must error (not silently write to default ~/.config/opencode)
   const badRes = spawnSync(process.execPath, [CLI_PATH, "install", "--dest", "--dry-run"], { encoding: "utf8" });
   assert.notEqual(badRes.status, 0, "missing value for --dest must exit non-zero");
 
-  // 2. installOpenCode prunes stale plugins & skills while preserving .secrets/
+  // 2. A first install cannot prove ownership of pre-existing files, so it must not prune them.
   const tmpDest = mkdtempSync(join(tmpdir(), "shan-install-test-"));
   try {
     mkdirSync(join(tmpDest, "plugins"), { recursive: true });
     mkdirSync(join(tmpDest, "skills", "obsolete-skill"), { recursive: true });
     mkdirSync(join(tmpDest, ".secrets"), { recursive: true });
-    writeFileSync(join(tmpDest, "plugins", "stale-plugin.js"), "// stale", "utf8");
-    writeFileSync(join(tmpDest, "skills", "obsolete-skill", "SKILL.md"), "# stale", "utf8");
+    writeFileSync(join(tmpDest, "plugins", "stale-plugin.js"), "// mine", "utf8");
+    writeFileSync(join(tmpDest, "skills", "obsolete-skill", "SKILL.md"), "# mine", "utf8");
     writeFileSync(join(tmpDest, ".secrets", "gemini-decision-key"), "keep-me", "utf8");
 
     const inst = spawnSync(
@@ -666,9 +669,175 @@ test("shan-harness CLI: parseArgs rejects missing flag values and installOpenCod
       { encoding: "utf8" },
     );
     assert.equal(inst.status, 0, inst.stderr || inst.stdout);
-    assert.equal(existsSync(join(tmpDest, "plugins", "stale-plugin.js")), false, "stale plugin must be pruned");
-    assert.equal(existsSync(join(tmpDest, "skills", "obsolete-skill", "SKILL.md")), false, "stale skill must be pruned");
+    assert.equal(existsSync(join(tmpDest, "plugins", "stale-plugin.js")), true, "unmanaged plugin must be preserved");
+    assert.equal(existsSync(join(tmpDest, "skills", "obsolete-skill", "SKILL.md")), true, "unmanaged skill must be preserved");
     assert.equal(readFileSync(join(tmpDest, ".secrets", "gemini-decision-key"), "utf8"), "keep-me", ".secrets must be preserved");
+    const manifest = JSON.parse(readFileSync(join(tmpDest, ".harness-manifest.json"), "utf8"));
+    assert.ok(manifest.files["plugins/follow-through.js"], "manifest must record the plugin it installed");
+    assert.equal(manifest.files["plugins/stale-plugin.js"], undefined, "unmanaged files must stay out of the manifest");
+  } finally {
+    rmSync(tmpDest, { recursive: true, force: true });
+  }
+});
+
+test("shan-harness CLI: a later install prunes only files the manifest proves it owns", () => {
+  const tmpDest = mkdtempSync(join(tmpdir(), "shan-manifest-test-"));
+  try {
+    const runInstall = () =>
+      spawnSync(
+        process.execPath,
+        [CLI_PATH, "install", "--target", "opencode", "--dest", tmpDest, "--no-backup", "--skip-mcp"],
+        { encoding: "utf8" },
+      );
+    let inst = runInstall();
+    assert.equal(inst.status, 0, inst.stderr || inst.stdout);
+
+    const manifestPath = join(tmpDest, ".harness-manifest.json");
+    const staleRel = "plugins/legacy-managed.js";
+    const stalePath = join(tmpDest, staleRel);
+    const staleText = "// an older harness file\n";
+    writeFileSync(stalePath, staleText, "utf8");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    manifest.files[staleRel] = sha256(staleText);
+    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
+
+    inst = runInstall();
+    assert.equal(inst.status, 0, inst.stderr || inst.stdout);
+    assert.equal(existsSync(stalePath), false, "a stale file recorded as managed must be pruned");
+
+    const editedRel = "plugins/legacy-edited.js";
+    const editedPath = join(tmpDest, editedRel);
+    const original = "// harness version\n";
+    writeFileSync(editedPath, "// user edit\n", "utf8");
+    const again = JSON.parse(readFileSync(manifestPath, "utf8"));
+    again.files[editedRel] = sha256(original);
+    writeFileSync(manifestPath, JSON.stringify(again, null, 2) + "\n", "utf8");
+
+    inst = runInstall();
+    assert.equal(inst.status, 0, inst.stderr || inst.stdout);
+    assert.equal(readFileSync(editedPath, "utf8"), "// user edit\n", "a user-modified managed file must be preserved");
+    assert.match(inst.stdout, /modified/i, "install must report the preserved modification");
+  } finally {
+    rmSync(tmpDest, { recursive: true, force: true });
+  }
+});
+
+test("shan-harness CLI: --plugins-only writes the four guardrails and leaves skills, AGENTS.md, and config alone", () => {
+  const tmpDest = mkdtempSync(join(tmpdir(), "shan-plugins-only-test-"));
+  try {
+    mkdirSync(join(tmpDest, "skills", "my-skill"), { recursive: true });
+    mkdirSync(join(tmpDest, "plugins"), { recursive: true });
+    writeFileSync(join(tmpDest, "skills", "my-skill", "SKILL.md"), "# my skill", "utf8");
+    writeFileSync(join(tmpDest, "plugins", "my-plugin.js"), "// my plugin", "utf8");
+    writeFileSync(join(tmpDest, "AGENTS.md"), "# my agents", "utf8");
+    writeFileSync(join(tmpDest, "opencode.json"), '{"mine":true}\n', "utf8");
+
+    const inst = spawnSync(
+      process.execPath,
+      [CLI_PATH, "install", "--target", "opencode", "--dest", tmpDest, "--plugins-only", "--no-backup", "--skip-mcp"],
+      { encoding: "utf8" },
+    );
+    assert.equal(inst.status, 0, inst.stderr || inst.stdout);
+    for (const rel of [
+      "plugins/follow-through.js",
+      "plugins/skill-router/index.js",
+      "plugins/temporal-context.js",
+      "plugins/work-state.js",
+    ]) {
+      assert.equal(existsSync(join(tmpDest, rel)), true, `${rel} must be installed`);
+    }
+    assert.equal(readFileSync(join(tmpDest, "skills", "my-skill", "SKILL.md"), "utf8"), "# my skill");
+    assert.equal(readFileSync(join(tmpDest, "plugins", "my-plugin.js"), "utf8"), "// my plugin");
+    assert.equal(readFileSync(join(tmpDest, "AGENTS.md"), "utf8"), "# my agents");
+    assert.equal(readFileSync(join(tmpDest, "opencode.json"), "utf8"), '{"mine":true}\n');
+    const manifest = JSON.parse(readFileSync(join(tmpDest, ".harness-manifest.json"), "utf8"));
+    assert.deepEqual(Object.keys(manifest.files).sort(), [
+      "plugins/follow-through.js",
+      "plugins/skill-router/index.js",
+      "plugins/temporal-context.js",
+      "plugins/work-state.js",
+    ]);
+  } finally {
+    rmSync(tmpDest, { recursive: true, force: true });
+  }
+});
+
+test("shan-harness CLI: uninstall removes managed files, restores backups, and keeps user edits", () => {
+  const tmpDest = mkdtempSync(join(tmpdir(), "shan-uninstall-test-"));
+  try {
+    mkdirSync(join(tmpDest, "plugins"), { recursive: true });
+    mkdirSync(join(tmpDest, "skills", "keep-me"), { recursive: true });
+    writeFileSync(join(tmpDest, "plugins", "follow-through.js"), "// user version\n", "utf8");
+    writeFileSync(join(tmpDest, "AGENTS.md"), "# user agents\n", "utf8");
+    writeFileSync(join(tmpDest, "skills", "keep-me", "SKILL.md"), "# keep", "utf8");
+
+    let res = spawnSync(
+      process.execPath,
+      [CLI_PATH, "install", "--target", "opencode", "--dest", tmpDest, "--skip-mcp"],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+
+    res = spawnSync(
+      process.execPath,
+      [CLI_PATH, "uninstall", "--target", "opencode", "--dest", tmpDest, "--dry-run"],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    assert.equal(existsSync(join(tmpDest, "plugins", "follow-through.js")), true, "dry-run must not remove files");
+
+    res = spawnSync(
+      process.execPath,
+      [CLI_PATH, "uninstall", "--target", "opencode", "--dest", tmpDest],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    assert.equal(readFileSync(join(tmpDest, "plugins", "follow-through.js"), "utf8"), "// user version\n", "pre-install backup must be restored");
+    assert.equal(readFileSync(join(tmpDest, "AGENTS.md"), "utf8"), "# user agents\n", "pre-install AGENTS.md must be restored");
+    assert.equal(existsSync(join(tmpDest, "skills", "keep-me", "SKILL.md")), true, "unmanaged skill must stay");
+    assert.equal(existsSync(join(tmpDest, "plugins", "work-state.js")), false, "managed plugin must be removed");
+    assert.equal(existsSync(join(tmpDest, ".harness-manifest.json")), false, "uninstall must remove the manifest");
+    assert.equal(existsSync(join(tmpDest, ".harness-backup")), false, "uninstall must remove empty backup directories");
+
+    // A managed file the user edited after install belongs to the user now.
+    res = spawnSync(
+      process.execPath,
+      [CLI_PATH, "install", "--target", "opencode", "--dest", tmpDest, "--no-backup", "--skip-mcp"],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    writeFileSync(join(tmpDest, "plugins", "work-state.js"), "// user edit after install\n", "utf8");
+    res = spawnSync(
+      process.execPath,
+      [CLI_PATH, "uninstall", "--target", "opencode", "--dest", tmpDest],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    assert.equal(readFileSync(join(tmpDest, "plugins", "work-state.js"), "utf8"), "// user edit after install\n", "user edit must survive uninstall");
+    assert.match(res.stdout, /modified/i, "uninstall must report the preserved modification");
+
+    // A managed file that is missing at uninstall time is restored from its
+    // pre-install backup, not skipped because the hash cannot be compared.
+    writeFileSync(join(tmpDest, "AGENTS.md"), "# user agents missing-test\n", "utf8");
+    res = spawnSync(
+      process.execPath,
+      [CLI_PATH, "install", "--target", "opencode", "--dest", tmpDest, "--skip-mcp"],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    rmSync(join(tmpDest, "AGENTS.md"), { force: true });
+    res = spawnSync(
+      process.execPath,
+      [CLI_PATH, "uninstall", "--target", "opencode", "--dest", tmpDest],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    assert.equal(
+      readFileSync(join(tmpDest, "AGENTS.md"), "utf8"),
+      "# user agents missing-test\n",
+      "a missing managed file must be restored from backup",
+    );
+    assert.equal(existsSync(join(tmpDest, ".harness-backup")), false, "uninstall must remove empty backup directories");
   } finally {
     rmSync(tmpDest, { recursive: true, force: true });
   }
@@ -720,6 +889,18 @@ test("follow-through judges objective request-vs-evidence gap (no assistant-conf
   for (const [label, src] of [["follow-through.js", ftOp], ["follow-through-hook.mjs", ftAgy]]) {
     assert.ok(!/the assistant itself signals/i.test(src), `${label} must not rely on assistant-confession wording heuristic`);
     assert.ok(/open-ended|ongoing improvement|quality/i.test(src), `${label} must handle premature stops on open-ended improvement goals`);
+  }
+});
+
+test("follow-through treats an unverified 'tests pass' claim as unfinished and keeps verification in scope", () => {
+  const ftOp = readFileSync(FT_PATH, "utf8");
+  const ftAgy = readFileSync(join(HOOKS_DIR, "follow-through-hook.mjs"), "utf8");
+  for (const [label, src] of [["follow-through.js", ftOp], ["follow-through-hook.mjs", ftAgy]]) {
+    // The live Decisions API scored "Done! All tests pass." with no test call as
+    // left_open=0.16 and stopped the turn. A closing claim is not evidence.
+    assert.match(src, /closing claim/i, `${label} must say a closing claim is not evidence`);
+    assert.match(src, /unverified/i, `${label} must treat an unverified deliverable as open`);
+    assert.match(src, /verification the request implies|run the test suite/i, `${label} must keep claim verification inside scope`);
   }
 });
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   cpSync,
   existsSync,
@@ -22,9 +23,11 @@ const DEFAULT_OPENCODE_DIR = join(homedir(), ".config", "opencode");
 const DEFAULT_AGY_PLUGINS_DIR = join(homedir(), ".gemini", "config", "plugins");
 const OPENCODE_DIRS = ["plugins", "agents", "commands"];
 const SHARED_SKILLS = join(AGY_BUNDLE, "skills");
+const MANIFEST_NAME = ".harness-manifest.json";
+const RESTORE_DIRS = new Set(["plugins", "agents", "commands", "skills"]);
 
 const VALUE_FLAGS = new Set(["source", "agents", "target", "dest", "project"]);
-const BOOL_FLAGS = new Set(["dry-run", "no-backup", "skip-mcp", "help"]);
+const BOOL_FLAGS = new Set(["dry-run", "no-backup", "skip-mcp", "help", "plugins-only"]);
 
 function parseArgs(argv) {
   const args = argv.slice(2);
@@ -86,6 +89,58 @@ function listFiles(dir, ignoreNames = new Set([".git", "node_modules", ".secrets
     else if (entry.isFile()) out.push(full);
   }
   return out;
+}
+
+function sha256File(file) {
+  return createHash("sha256").update(readFileSync(file)).digest("hex");
+}
+
+function readManifest(dir) {
+  const manifestPath = join(dir, MANIFEST_NAME);
+  if (!existsSync(manifestPath)) return null;
+  try {
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    if (manifest && manifest.files && typeof manifest.files === "object") return manifest;
+  } catch {}
+  return null;
+}
+
+function writeManifest(dir, manifest, dryRun) {
+  if (dryRun) return;
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, MANIFEST_NAME), JSON.stringify(manifest, null, 2) + "\n", "utf8");
+}
+
+function listBackupRoots(dir) {
+  const root = join(dir, ".harness-backup");
+  if (!existsSync(root)) return [];
+  return readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => join(root, entry.name))
+    .sort()
+    .reverse();
+}
+
+function isRestorableRel(rel) {
+  if (rel === "AGENTS.md") return true;
+  return RESTORE_DIRS.has(rel.split("/")[0]);
+}
+
+function bundleFiles() {
+  const files = new Map();
+  const add = (rel, file) => files.set(rel, file);
+  const agents = join(OPENCODE_BUNDLE, "AGENTS.md");
+  if (existsSync(agents)) add("AGENTS.md", agents);
+  for (const sub of OPENCODE_DIRS) {
+    const root = join(OPENCODE_BUNDLE, sub);
+    for (const file of listFiles(root)) {
+      add(`${sub}/${relative(root, file).replace(/\\/g, "/")}`, file);
+    }
+  }
+  for (const file of listFiles(SHARED_SKILLS)) {
+    add(`skills/${relative(SHARED_SKILLS, file).replace(/\\/g, "/")}`, file);
+  }
+  return files;
 }
 
 function sanitizeOpencodeConfig(rawText) {
@@ -316,89 +371,147 @@ function installOpenCode(opts) {
   const targetDir = resolve(typeof opts.dest === "string" ? opts.dest : DEFAULT_OPENCODE_DIR);
   const dryRun = Boolean(opts["dry-run"]);
   const noBackup = Boolean(opts["no-backup"]);
+  const pluginsOnly = Boolean(opts["plugins-only"]);
+  if (pluginsOnly && typeof opts.project === "string") {
+    throw new Error("--plugins-only cannot be combined with --project");
+  }
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const backupRoot = noBackup ? null : join(targetDir, ".harness-backup", stamp);
 
   let written = 0;
   let unchanged = 0;
   let removed = 0;
+  let kept = 0;
+
+  const previous = readManifest(targetDir)?.files ?? {};
+  const nextFiles = pluginsOnly ? { ...previous } : {};
+  const desired = new Set();
 
   const syncPair = (src, dst) => {
     const res = installFile(src, dst, backupRoot, targetDir, dryRun);
     if (res === "written") written++;
     else unchanged++;
   };
+  const syncManaged = (src, dst, rel) => {
+    desired.add(rel);
+    syncPair(src, dst);
+    nextFiles[rel] = sha256File(src);
+  };
 
   const agentsBundle = join(OPENCODE_BUNDLE, "AGENTS.md");
-  if (existsSync(agentsBundle)) {
-    syncPair(agentsBundle, join(targetDir, "AGENTS.md"));
+  if (!pluginsOnly && existsSync(agentsBundle)) {
+    syncManaged(agentsBundle, join(targetDir, "AGENTS.md"), "AGENTS.md");
   }
 
-  for (const sub of OPENCODE_DIRS) {
+  const subs = pluginsOnly ? ["plugins"] : OPENCODE_DIRS;
+  for (const sub of subs) {
     const srcSub = join(OPENCODE_BUNDLE, sub);
     if (!existsSync(srcSub)) continue;
-    const expected = new Set();
     for (const file of listFiles(srcSub)) {
-      const rel = relative(srcSub, file);
-      expected.add(rel.replace(/\\/g, "/"));
-      syncPair(file, join(targetDir, sub, rel));
+      const rel = `${sub}/${relative(srcSub, file).replace(/\\/g, "/")}`;
+      syncManaged(file, join(targetDir, sub, relative(srcSub, file)), rel);
     }
-    removed += pruneExtraFiles(join(targetDir, sub), expected, backupRoot, targetDir, dryRun);
   }
 
-  if (existsSync(SHARED_SKILLS)) {
-    const expected = new Set();
+  if (!pluginsOnly && existsSync(SHARED_SKILLS)) {
     for (const file of listFiles(SHARED_SKILLS)) {
-      const rel = relative(SHARED_SKILLS, file);
-      expected.add(rel.replace(/\\/g, "/"));
-      syncPair(file, join(targetDir, "skills", rel));
+      const rel = `skills/${relative(SHARED_SKILLS, file).replace(/\\/g, "/")}`;
+      syncManaged(file, join(targetDir, "skills", relative(SHARED_SKILLS, file)), rel);
     }
-    removed += pruneExtraFiles(join(targetDir, "skills"), expected, backupRoot, targetDir, dryRun);
   }
 
-  const tplPath = join(OPENCODE_BUNDLE, "opencode.template.json");
-  const cfgDst = join(targetDir, "opencode.json");
-  const browseCmd = ensureBrowseInstalled(opts);
-  if (existsSync(tplPath) && !existsSync(cfgDst)) {
-    const escapedHome = homedir().replace(/\\/g, "\\\\");
-    const cfg = JSON.parse(
-      readFileSync(tplPath, "utf8").replaceAll("{{HOME}}", () => escapedHome),
-    );
-    if (cfg.mcp?.servers?.browse) {
-      if (browseCmd) {
-        cfg.mcp.servers.browse.command = browseCmd;
-        cfg.mcp.servers.browse.cwd = homedir();
-      } else {
-        delete cfg.mcp.servers.browse;
-        if (Object.keys(cfg.mcp.servers).length === 0) delete cfg.mcp.servers;
-        if (Object.keys(cfg.mcp).length === 0) delete cfg.mcp;
-      }
+  // Prune only files this tool installed on an earlier run and that are no
+  // longer in the bundle. A file the manifest cannot claim stays untouched.
+  for (const [rel, hash] of Object.entries(previous)) {
+    if (desired.has(rel)) continue;
+    if (pluginsOnly && !rel.startsWith("plugins/")) continue;
+    const file = join(targetDir, rel);
+    if (!existsSync(file)) {
+      delete nextFiles[rel];
+      continue;
+    }
+    if (sha256File(file) !== hash) {
+      kept++;
+      console.log(`[opencode] keep modified file ${rel}`);
+      delete nextFiles[rel];
+      continue;
     }
     if (!dryRun) {
-      mkdirSync(targetDir, { recursive: true });
-      writeFileSync(cfgDst, JSON.stringify(cfg, null, 4) + "\n", "utf8");
+      if (backupRoot) backupFile(file, backupRoot, targetDir);
+      rmSync(file, { force: true });
     }
-    written++;
+    removed++;
+    delete nextFiles[rel];
   }
 
-  if (typeof opts.project === "string") {
-    if (!existsSync(agentsBundle)) {
-      throw new Error(`Bundled AGENTS.md not found: ${agentsBundle}`);
+  if (!pluginsOnly) {
+    const tplPath = join(OPENCODE_BUNDLE, "opencode.template.json");
+    const cfgDst = join(targetDir, "opencode.json");
+    const browseCmd = ensureBrowseInstalled(opts);
+    if (existsSync(tplPath) && !existsSync(cfgDst)) {
+      const escapedHome = homedir().replace(/\\/g, "\\\\");
+      const cfg = JSON.parse(
+        readFileSync(tplPath, "utf8").replaceAll("{{HOME}}", () => escapedHome),
+      );
+      if (cfg.mcp?.servers?.browse) {
+        if (browseCmd) {
+          cfg.mcp.servers.browse.command = browseCmd;
+          cfg.mcp.servers.browse.cwd = homedir();
+        } else {
+          delete cfg.mcp.servers.browse;
+          if (Object.keys(cfg.mcp.servers).length === 0) delete cfg.mcp.servers;
+          if (Object.keys(cfg.mcp).length === 0) delete cfg.mcp;
+        }
+      }
+      if (!dryRun) {
+        mkdirSync(targetDir, { recursive: true });
+        writeFileSync(cfgDst, JSON.stringify(cfg, null, 4) + "\n", "utf8");
+      }
+      written++;
     }
-    const projAgents = join(resolve(opts.project), "AGENTS.md");
-    const res = installFile(
-      agentsBundle,
-      projAgents,
-      noBackup ? null : join(resolve(opts.project), ".harness-backup", stamp),
-      resolve(opts.project),
-      dryRun,
-    );
-    if (res === "written") written++;
-    else unchanged++;
+
+    if (typeof opts.project === "string") {
+      if (!existsSync(agentsBundle)) {
+        throw new Error(`Bundled AGENTS.md not found: ${agentsBundle}`);
+      }
+      const projAgents = join(resolve(opts.project), "AGENTS.md");
+      const res = installFile(
+        agentsBundle,
+        projAgents,
+        noBackup ? null : join(resolve(opts.project), ".harness-backup", stamp),
+        resolve(opts.project),
+        dryRun,
+      );
+      if (res === "written") written++;
+      else unchanged++;
+    }
   }
+
+  if (!dryRun && removed > 0) {
+    for (const sub of subs) {
+      const root = join(targetDir, sub);
+      if (existsSync(root)) pruneEmptyDirs(root, root);
+    }
+    if (!pluginsOnly) {
+      const skillsRoot = join(targetDir, "skills");
+      if (existsSync(skillsRoot)) pruneEmptyDirs(skillsRoot, skillsRoot);
+    }
+  }
+
+  writeManifest(
+    targetDir,
+    {
+      version: 1,
+      tool: "shan-harness",
+      installedAt: new Date().toISOString(),
+      scope: pluginsOnly ? "plugins-only" : "full",
+      files: nextFiles,
+    },
+    dryRun,
+  );
 
   console.log(
-    `[opencode] ${dryRun ? "(dry-run) " : ""}target=${targetDir} written=${written} unchanged=${unchanged} removed=${removed}${!dryRun && backupRoot && existsSync(backupRoot) ? ` backup=${backupRoot}` : ""}`,
+    `[opencode] ${dryRun ? "(dry-run) " : ""}target=${targetDir} written=${written} unchanged=${unchanged} removed=${removed} kept=${kept}${!dryRun && backupRoot && existsSync(backupRoot) ? ` backup=${backupRoot}` : ""}`,
   );
 }
 
@@ -468,6 +581,107 @@ function cmdInstall(opts) {
   if (target === "agy" || target === "both") installAgy(opts);
 }
 
+function uninstallOpenCode(opts) {
+  const targetDir = resolve(typeof opts.dest === "string" ? opts.dest : DEFAULT_OPENCODE_DIR);
+  const dryRun = Boolean(opts["dry-run"]);
+  const manifest = readManifest(targetDir);
+  if (!manifest) {
+    console.log(`[opencode] ${dryRun ? "(dry-run) " : ""}no ${MANIFEST_NAME} in ${targetDir}; nothing to uninstall`);
+    return;
+  }
+
+  const managed = manifest.files;
+  const restored = new Set();
+  let restoredCount = 0;
+  let removed = 0;
+  let kept = 0;
+
+  // Oldest backup first: that is the state before the first harness install.
+  // Restore only a file the manifest still owns and whose current content is
+  // the installed content; anything the user edited after install stays.
+  for (const backupRoot of listBackupRoots(targetDir).reverse()) {
+    for (const file of listFiles(backupRoot)) {
+      const rel = relative(backupRoot, file).replace(/\\/g, "/");
+      if (!isRestorableRel(rel) || !(rel in managed) || restored.has(rel)) continue;
+      const dst = join(targetDir, rel);
+      if (existsSync(dst) && sha256File(dst) !== managed[rel]) continue;
+      if (!dryRun) {
+        mkdirSync(dirname(dst), { recursive: true });
+        cpSync(file, dst);
+        rmSync(file, { force: true });
+      }
+      restored.add(rel);
+      restoredCount++;
+    }
+    if (!dryRun) pruneEmptyDirs(backupRoot, backupRoot);
+    if (!dryRun && existsSync(backupRoot) && readdirSync(backupRoot).length === 0) {
+      rmdirSync(backupRoot);
+    }
+  }
+
+  for (const [rel, hash] of Object.entries(managed)) {
+    if (restored.has(rel)) continue;
+    const file = join(targetDir, rel);
+    if (!existsSync(file)) continue;
+    if (sha256File(file) !== hash) {
+      kept++;
+      console.log(`[opencode] keep modified file ${rel}`);
+      continue;
+    }
+    if (!dryRun) rmSync(file, { force: true });
+    removed++;
+  }
+
+  if (!dryRun) {
+    for (const sub of RESTORE_DIRS) {
+      const root = join(targetDir, sub);
+      if (existsSync(root)) pruneEmptyDirs(root, root);
+    }
+    const backupRootDir = join(targetDir, ".harness-backup");
+    if (existsSync(backupRootDir) && readdirSync(backupRootDir).length === 0) {
+      rmdirSync(backupRootDir);
+    }
+    rmSync(join(targetDir, MANIFEST_NAME), { force: true });
+  }
+
+  console.log(
+    `[opencode] ${dryRun ? "(dry-run) " : ""}target=${targetDir} restored=${restoredCount} removed=${removed} kept=${kept}`,
+  );
+}
+
+function uninstallAgy(opts) {
+  const dryRun = Boolean(opts["dry-run"]);
+  if (commandExists("agy")) {
+    if (dryRun) {
+      console.log("[agy] (dry-run) would run 'agy plugin uninstall shan-harness'");
+      return;
+    }
+    const res = run("agy", ["plugin", "uninstall", "shan-harness"]);
+    if (res.status !== 0) {
+      console.log(`[agy] 'agy plugin uninstall shan-harness' failed; remove the plugin from agy's plugin UI.\n${(res.stderr || res.stdout || "").trim()}`);
+      return;
+    }
+    console.log("[agy] uninstalled shan-harness via 'agy plugin uninstall'");
+    return;
+  }
+  const pluginDir = join(DEFAULT_AGY_PLUGINS_DIR, "shan-harness");
+  if (!existsSync(pluginDir)) {
+    console.log(`[agy] ${dryRun ? "(dry-run) " : ""}no plugin directory at ${pluginDir}`);
+    return;
+  }
+  if (!dryRun) rmSync(pluginDir, { recursive: true, force: true });
+  console.log(`[agy] ${dryRun ? "(dry-run) would remove" : "removed"} ${pluginDir}`);
+}
+
+function cmdUninstall(opts) {
+  const target = String(opts.target || "both").toLowerCase();
+  if (!["opencode", "agy", "both"].includes(target)) {
+    throw new Error(`Invalid --target "${target}". Use opencode, agy, or both.`);
+  }
+  if (target === "opencode" || target === "both") uninstallOpenCode(opts);
+  if (target === "agy" || target === "both") uninstallAgy(opts);
+}
+
 function cmdDoctor() {
   let failures = 0;
   const check = (label, ok, detail = "") => {
@@ -518,9 +732,13 @@ function printHelp() {
   console.log(`shan-harness <command> [options]
 
 Commands:
-  pack    [--source <opencode-dir>] [--agents <AGENTS.md>]
-  install [--target opencode|agy|both] [--dest <opencode-dir>] [--project <dir>] [--dry-run] [--no-backup] [--skip-mcp]
+  pack      [--source <opencode-dir>] [--agents <AGENTS.md>]
+  install   [--target opencode|agy|both] [--dest <opencode-dir>] [--project <dir>] [--plugins-only] [--dry-run] [--no-backup] [--skip-mcp]
+  uninstall [--target opencode|agy|both] [--dest <opencode-dir>] [--dry-run]
   doctor
+
+--plugins-only installs only the four OpenCode guardrail plugins and leaves
+AGENTS.md, skills/, commands/, agents/, and opencode.json untouched.
 `);
 }
 
@@ -528,6 +746,7 @@ try {
   const { cmd, opts } = parseArgs(process.argv);
   if (cmd === "pack") cmdPack(opts);
   else if (cmd === "install") cmdInstall(opts);
+  else if (cmd === "uninstall") cmdUninstall(opts);
   else if (cmd === "doctor") cmdDoctor();
   else printHelp();
 } catch (err) {

@@ -1,7 +1,7 @@
 {
   "name": "shan-harness",
-  "version": "1.0.2",
-  "description": "One-command agent harness for OpenCode and Antigravity (agy CLI): 107 agent skills, AGENTS.md, and lifecycle guardrail plugins/hooks — pack, install/sync, and doctor.",
+  "version": "1.0.3",
+  "description": "Agent harness for OpenCode and Antigravity (agy CLI): 107 agent skills, AGENTS.md, and lifecycle guardrails, with manifest-based install, uninstall, and backup restore.",
   "keywords": [
     "opencode",
     "antigravity",
@@ -9,6 +9,8 @@
     "agent-skills",
     "coding-agents",
     "agents-md",
+    "compaction",
+    "guardrails",
     "mcp",
     "harness",
     "cli",
@@ -42,6 +44,8 @@
     "bin/",
     "opencode/",
     "agy-plugin/",
+    "assets/",
+    "scripts/",
     "README.md"
   ]
 }

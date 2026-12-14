@@ -7,15 +7,15 @@ const QUESTIONS = {
   left_open: {
     type: "noul",
     instructions:
-      "Requested work remains genuinely unfinished relative to the user's request: either concrete deliverables were left unbuilt/unverified (including listed open items or offers to do a further step), or the user gave an open-ended ongoing improvement/quality objective and the assistant stopped after baseline hygiene checks or asked the user to judge instead of continuing comparative improvement.",
+      "Requested work remains genuinely unfinished relative to the user's request: concrete deliverables were left unbuilt or unverified. A closing claim that the work is done, that tests pass, or that a bug is fixed is not evidence. If the tool log contains no call that verifies it (a test run, a build, or a read-back), the deliverable is unverified and the work remains open. This includes listed open items, offers to do a further step, and an open-ended ongoing improvement or quality objective stopped after baseline hygiene checks or after asking the user to judge instead of continuing comparative improvement.",
   },
   can_advance: {
     type: "noul",
     instructions:
-      "The unfinished step is explicitly inside the scope of the user's original request (not implementing code when the user only asked a question, explanation, or status check) and the assistant can carry it out with tools it already has.",
+      "The unfinished step is explicitly inside the scope of the user's original request and the assistant can carry it out with tools it already has. When a claimed outcome is unverified, the verification the request implies (run the test suite, run the build, or read the file back) is inside scope. Do not count implementation or new work when the user only asked a question, explanation, status check, or plan.",
     criteria: {
-      true_description: "A specific, authorized step remains inside the user's request and the assistant has everything needed to do it.",
-      false_description: "Nothing concrete remains, the user only asked a question/explanation/status check that was answered, or the step leaves the original request's scope.",
+      true_description: "A specific, authorized step remains inside the user's request, including verifying an unverified claim, and the assistant has everything needed to do it.",
+      false_description: "Nothing concrete remains, the user only asked a question/explanation/status check/plan that was answered, or the step leaves the original request's scope.",
     },
   },
   user_blocked: {
@@ -152,7 +152,7 @@ async function run() {
       JSON.stringify({
         decision: "continue",
         reason:
-          "Review the latest user request again. Only proceed if an authorized, concrete deliverable step inside the user's request remains unfinished (do not start code implementation from a question or explanation request); otherwise report briefly and stop.",
+          "Review the latest user request again. Only proceed if an authorized, concrete deliverable step inside the user's request remains unfinished (do not start code implementation from a question or explanation request). If the closing claim was unverified, run the verification the request implies, for example the test suite, and report its output; otherwise report briefly and stop.",
       }),
     );
     return;
