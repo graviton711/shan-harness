@@ -46,6 +46,7 @@ Before inspecting anything — a site, a repo, a corpus, an account — list eve
 
 ## 7. Documentation
 
+- **Boundary:** Before creating any document, separate what should be shown from what stays internal. Durable documentation meant for the project's readers belongs in tracked docs; plans, research notes, discussion records, drafts, and internal strategy belong in `.temp/`, untracked. Keep `.temp/` in `.gitignore`, stage only durable docs, and before committing or pushing verify no `.temp/` or internal doc is included. Promote a working note only when it becomes durable.
 - **Location:** a README beside the module records its responsibility, input/output, processing flow, interface, and the limitations worth knowing. `docs/` connects the modules into the overall architecture and explains cross-module problems. Each piece of information has one owning place; other places link to it. Split a file when one part is long enough and useful to read on its own.
 - **Content:** concise and complete, describing the current state, clearly separating: present / verified / hypothesis / plan.
 - **Evidence:** claims about behavior or weaknesses must rest on code, configuration, tests, or run output. Reading source is not enough to conclude that it works; when §3 investigation is exhausted and evidence is still missing, write "unknown".
