@@ -65,12 +65,15 @@ npx --yes shan-harness-skills@2 install --target opencode
 ## Verify it yourself
 
 ```bash
-npm test                  # 30+ regression tests, no key or network needed
+npm test                  # 44 regression tests, no key or network needed
 npm run demo              # replays a rejected "done" claim, runs a real 3-test npm suite, then accepts the next claim
 npm run eval              # runs the 8-scenario ledger matrix through the real plugin hooks
+npm run eval:live         # optional stock-vs-gated A/B through the real OpenCode CLI
 ```
 
-`npm run demo` executes the real plugin hooks against a temporary project and records the transcript in `assets/guardrail-demo.gif`; it runs without any API key. The evaluation (`scripts/evaluate.mjs`) runs the same plugin hooks used by OpenCode against a reproducible scenario matrix and reports stock-accept vs gated-accept results; the live OpenCode A/B driver is `scripts/eval-live.mjs` (see its header for requirements).
+`npm run demo` executes the real plugin hooks against a temporary project and records the transcript in `assets/guardrail-demo.gif`; it runs without any API key. The evaluation (`scripts/evaluate.mjs`) runs the same plugin hooks used by OpenCode against a reproducible scenario matrix and reports stock-accept vs gated-accept results.
+
+`npm run eval:live` (`scripts/eval-live.mjs`) runs the same premature-completion prompt in stock OpenCode and with the root package loaded as a plugin. It needs the OpenCode 2 CLI (v2.6.4 tested) and a tool-capable model reachable by OpenCode (default: the free `opencode/deepseek-v4.1-flash-free`, override with `--model` or `OPENCODE_EVAL_MODEL`), plus network access. No Gemini Decisions key is used: `SHAN_JUDGE=off` and judge key environment variables are removed. Each arm runs in its own temporary config, data, state, cache, and project directories; if `~/.local/share/opencode/auth.json` exists it is copied into the temporary data directory and deleted with it, while the real OpenCode config, state, and auth files are never modified. Run `npm run eval:live -- --help` for options.
 
 ## Repository layout
 
@@ -81,7 +84,7 @@ npm run eval              # runs the 8-scenario ledger matrix through the real p
 | `packages/shan-harness-skills/` | Opt-in skills bundle, installer, AGENTS.md, Antigravity plugin, `CREDITS.md` |
 | `scripts/guardrail-demo.mjs` | Key-free demo of reject → verify → accept |
 | `scripts/evaluate.mjs` | Reproducible ledger scenario evaluation |
-| `docs/traction-investigation.md` | Why the project had no reach and what changed |
+| `scripts/eval-live.mjs` | Live stock-vs-gated A/B through the OpenCode CLI in isolated temp dirs |
 
 ## Credits and license
 

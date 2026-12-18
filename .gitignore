@@ -8,3 +8,5 @@ backups/
 __pycache__/
 *.pyc
 docs/readme-seo-audit.md
+docs/traction-investigation.md
+docs/launch-drafts.md

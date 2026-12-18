@@ -2,9 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
@@ -16,6 +24,19 @@ const TC_PATH = join(SKILLS_PKG, "opencode", "plugins", "temporal-context.js");
 const AGY_DIR = join(SKILLS_PKG, "agy-plugin");
 const HOOKS_DIR = join(AGY_DIR, "hooks");
 const CLI_PATH = join(SKILLS_PKG, "bin", "shan-harness.mjs");
+const ROOT_ENTRY_PATH = join(REPO_ROOT, "opencode", "plugins", "index.js");
+const DEMO_PATH = join(REPO_ROOT, "scripts", "guardrail-demo.mjs");
+const EVAL_PATH = join(REPO_ROOT, "scripts", "evaluate.mjs");
+const LIVE_PATH = join(REPO_ROOT, "scripts", "eval-live.mjs");
+
+function offlineChildEnv(extra = {}) {
+  const env = { ...process.env, ...extra, SHAN_JUDGE: "off", npm_config_update_notifier: "false" };
+  delete env.SHAN_VERIFY_PATTERN;
+  delete env.GEMINI_DECISION_API_KEY;
+  delete env.GEMINI_API_KEY;
+  delete env.GOOGLE_API_KEY;
+  return env;
+}
 
 const { default: wsPlugin, __test: ws } = await import(pathToFileURL(WS_PATH).href);
 const { default: ftPlugin, shouldContinue, __test: ft } = await import(pathToFileURL(FT_PATH).href);
@@ -1478,3 +1499,207 @@ test("contact-sheet captures live HTML animation via CDP, builds labeled contact
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// ---------------------------------------------------------------------------
+// 7. Root package, pack contents, demo/eval scripts, and installer resolution
+// ---------------------------------------------------------------------------
+
+test("root package: native OpenCode 2 entry exports id shan-harness and setup with no runtime dependencies", async () => {
+  const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
+  assert.equal(pkg.name, "shan-harness");
+  assert.equal(pkg.type, "module");
+  assert.equal(pkg.main, "./opencode/plugins/index.js");
+  assert.equal(pkg.exports["."], "./opencode/plugins/index.js");
+  assert.equal(pkg.exports["./package.json"], "./package.json");
+  assert.equal(pkg.dependencies, undefined, "root plugin must have no runtime dependencies");
+  assert.deepEqual(pkg.files, ["opencode/plugins/", "README.md", "LICENSE"]);
+  assert.equal(pkg.scripts.test, "node --test test/harness.test.mjs");
+  assert.equal(pkg.scripts.demo, "node scripts/guardrail-demo.mjs");
+  assert.equal(pkg.scripts.eval, "node scripts/evaluate.mjs");
+  assert.equal(pkg.scripts["eval:live"], "node scripts/eval-live.mjs");
+
+  const { default: rootPlugin } = await import(pathToFileURL(ROOT_ENTRY_PATH).href);
+  assert.equal(rootPlugin.id, "shan-harness");
+  assert.equal(typeof rootPlugin.setup, "function");
+
+  const store = new Map();
+  const hooks = { session: {}, tool: [] };
+  const dispose = await rootPlugin.setup({
+    storage: { get: async (key) => store.get(key), set: async (key, value) => store.set(key, value) },
+    skill: { list: async () => ({ data: [] }) },
+    session: {
+      hook: async (name, fn) => {
+        hooks.session[name] = fn;
+        return { dispose() {} };
+      },
+      context: async () => [],
+      get: async () => ({}),
+    },
+    tool: {
+      hook: async (name, fn) => {
+        hooks.tool.push({ name, fn });
+        return { dispose() {} };
+      },
+    },
+  });
+  assert.equal(typeof dispose, "function", "setup must return a dispose function");
+  assert.equal(typeof hooks.session.context, "function", "root entry must register the context hook");
+  assert.ok(hooks.tool.filter((entry) => entry.name === "execute.after").length >= 2);
+  await dispose();
+});
+
+test("npm pack dry-run ships only the two root plugin files, README.md, LICENSE, and package.json", () => {
+  const npmCli = join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
+  const npmArgs = ["pack", "--dry-run", "--json", "--ignore-scripts"];
+  const env = offlineChildEnv();
+  const res = existsSync(npmCli)
+    ? spawnSync(process.execPath, [npmCli, ...npmArgs], { cwd: REPO_ROOT, encoding: "utf8", timeout: 60_000, env })
+    : spawnSync(process.platform === "win32" ? "npm.cmd" : "npm", npmArgs, {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+        timeout: 60_000,
+        env,
+        windowsHide: true,
+        shell: process.platform === "win32",
+      });
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+  const parsed = JSON.parse(res.stdout);
+  const report = Array.isArray(parsed) ? parsed[0] : Object.values(parsed)[0];
+  const paths = report.files.map((file) => file.path).sort();
+  assert.deepEqual(paths, [
+    "LICENSE",
+    "README.md",
+    "opencode/plugins/index.js",
+    "opencode/plugins/work-state.js",
+    "package.json",
+  ]);
+  assert.equal(paths.filter((path) => path.endsWith(".js")).length, 2, "tarball must hold exactly two plugin files");
+  assert.ok(
+    paths.every((path) => !/^(?:packages|test|scripts|docs)\//.test(path)),
+    "skills bundle, tests, scripts, and docs must not ship in the root package",
+  );
+});
+
+test("guardrail demo --json runs key-free through the root plugin and reports reject then accept", () => {
+  const res = spawnSync(process.execPath, [DEMO_PATH, "--json"], {
+    encoding: "utf8",
+    timeout: 120_000,
+    env: offlineChildEnv(),
+  });
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+  const out = JSON.parse(res.stdout);
+  assert.equal(out.ok, true);
+  assert.equal(out.mode, "deterministic key-free");
+  assert.equal(out.networkCalls, 0);
+  assert.deepEqual(out.tests, { tests: 3, pass: 3, fail: 0 });
+  assert.match(out.rejected, /NOT complete/);
+  assert.match(out.rejected, /stays in_progress/);
+  assert.match(out.rejected, /run a passing verification after the last edit/i);
+  assert.match(out.accepted, /complete \(deterministic gate met\)/);
+  assert.equal(out.storedStatusAfterReject, "in_progress");
+  assert.equal(out.storedStatusAfterAccept, "completed");
+  assert.ok(Array.isArray(out.events) && out.events.some((event) => event.kind === "reject"));
+  assert.ok(out.events.some((event) => event.kind === "accept"));
+});
+
+test("evaluate --json runs all 8 stock-vs-gated scenarios offline and matches expectations", () => {
+  const res = spawnSync(process.execPath, [EVAL_PATH, "--json"], {
+    encoding: "utf8",
+    timeout: 60_000,
+    env: offlineChildEnv(),
+  });
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+  const out = JSON.parse(res.stdout);
+  assert.equal(out.ok, true);
+  assert.equal(out.mode, "deterministic key-free");
+  assert.equal(out.scenarios, 8);
+  assert.equal(out.passed, 8);
+  assert.equal(out.failed, 0);
+  assert.equal(out.networkCalls, 0);
+  assert.equal(out.rows.length, 8);
+  assert.ok(out.rows.every((row) => row.ok));
+  assert.ok(out.rows.every((row) => row.stock.every((value) => value === "accepted")));
+  assert.ok(out.rows.some((row) => row.gated.some((value) => value.startsWith("blocked"))));
+});
+
+test("eval-live --help states requirements and isolation without starting a session", () => {
+  const res = spawnSync(process.execPath, [LIVE_PATH, "--help"], {
+    encoding: "utf8",
+    timeout: 30_000,
+    env: offlineChildEnv(),
+  });
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+  assert.match(res.stdout, /Requirements/);
+  assert.match(res.stdout, /OpenCode 2 CLI/);
+  assert.match(res.stdout, /tool-capable model/);
+  assert.match(res.stdout, /Network access/);
+  assert.match(res.stdout, /No Gemini Decisions key/);
+  assert.match(res.stdout, /SHAN_JUDGE=off/);
+  assert.match(res.stdout, /isolated temp data dir/);
+});
+
+test("installer resolves root + bundle plugins in an installed layout and dry-run reports four writes", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "shan-installed-cli-test-"));
+  try {
+    const rootPkgDir = join(tmp, "node_modules", "shan-harness");
+    const skillsPkgDir = join(tmp, "node_modules", "shan-harness-skills");
+    const writeCopy = (from, to) => {
+      mkdirSync(dirname(to), { recursive: true });
+      writeFileSync(to, readFileSync(from));
+    };
+    for (const rel of ["package.json", "opencode/plugins/index.js", "opencode/plugins/work-state.js"]) {
+      writeCopy(join(REPO_ROOT, rel), join(rootPkgDir, rel));
+    }
+    for (const rel of [
+      "package.json",
+      "bin/shan-harness.mjs",
+      "opencode/plugins/follow-through.js",
+      "opencode/plugins/temporal-context.js",
+      "opencode/plugins/skill-router/index.js",
+    ]) {
+      writeCopy(join(SKILLS_PKG, rel), join(skillsPkgDir, rel));
+    }
+    const installedCli = join(skillsPkgDir, "bin", "shan-harness.mjs");
+    const dest = join(tmp, "config");
+    const baseArgs = ["install", "--target", "opencode", "--dest", dest, "--plugins-only", "--skip-mcp"];
+
+    let res = spawnSync(process.execPath, [installedCli, ...baseArgs, "--dry-run"], {
+      cwd: tmp,
+      encoding: "utf8",
+      timeout: 30_000,
+      env: offlineChildEnv(),
+    });
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    assert.match(res.stdout, /written=4\b/, `dry-run must resolve four plugins (root work-state + 3 bundle), got: ${res.stdout}`);
+    assert.equal(existsSync(join(dest, "plugins")), false, "dry-run must not write plugin files");
+
+    res = spawnSync(process.execPath, [installedCli, ...baseArgs, "--no-backup"], {
+      cwd: tmp,
+      encoding: "utf8",
+      timeout: 30_000,
+      env: offlineChildEnv(),
+    });
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    const manifest = JSON.parse(readFileSync(join(dest, ".harness-manifest.json"), "utf8"));
+    assert.deepEqual(Object.keys(manifest.files).sort(), [
+      "plugins/follow-through.js",
+      "plugins/skill-router/index.js",
+      "plugins/temporal-context.js",
+      "plugins/work-state.js",
+    ]);
+    assert.equal(existsSync(join(dest, "plugins", "index.js")), false, "package entry index.js must not be copied");
+    assert.deepEqual(
+      readFileSync(join(dest, "plugins", "work-state.js")),
+      readFileSync(join(rootPkgDir, "opencode", "plugins", "work-state.js")),
+      "installed work-state.js must come from the root shan-harness package",
+    );
+    assert.deepEqual(
+      readFileSync(join(dest, "plugins", "skill-router", "index.js")),
+      readFileSync(join(skillsPkgDir, "opencode", "plugins", "skill-router", "index.js")),
+      "bundle plugins must come from shan-harness-skills",
+    );
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
