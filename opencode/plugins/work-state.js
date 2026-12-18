@@ -8,19 +8,24 @@
 // the last message before each request and into every tool result, and it
 // rebuilds both from storage so compaction cannot delete them.
 //
-// No regex decides what counts as done:
-//   - a skill declares `gate:` in its frontmatter (authored truth): observable
-//     conditions that must hold for the skill's task to be finished;
-//   - a skill that declares none gets one generic outcome check, not invented
-//     process advice that no tool log can settle;
-//   - every check is judged against the tool log by gemini-decision-1;
-//   - the footer shows the last audited state, never an inferred one.
+// Deterministic completion gate:
+//   - the blocking path is key-free and offline: a completion claim is
+//     refused when the ledger shows a meaningful file edit (docs, images and
+//     lockfiles excluded) with no passing verification command after it, or
+//     when the item lacks a [skills: ...] annotation / has an unloaded bound
+//     skill;
+//   - the optional Gemini judge (only when a Decisions API key is present and
+//     SHAN_JUDGE is not off) grades semantic lines: the item's stated
+//     position, generic outcome, and authored skill `gate:` lines. Its scores
+//     are advisory and can never block a claim;
+//   - the footer shows deterministic facts and the last advisory audit, never
+//     an inferred verdict.
 //
 // Hooks (V2, OpenCode 2.4.5):
 //   session.hook("context")           append the work-state message (last message)
 //   tool.hook("execute.after")        append the gate footer to tool results
-//   tool.hook("execute.after")        merge todowrite, audit on claim
-//   session.hook("experimental.idle") audit semantic checks
+//   tool.hook("execute.after")        merge todowrite, enforce the gate on claim
+//   session.hook("experimental.idle") refresh the ledger; optional advisory audit
 //
 // Trace: %TEMP%/work-state.log
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
@@ -34,12 +39,12 @@ const EVENT_DIR = join(tmpdir(), "work-state-events");
 const DECISION_URL = "https://generativelanguage.googleapis.com/v1beta/decisions";
 const DECISION_MODEL = "gemini-decision-1";
 const DECISION_KEY_FILE = join(homedir(), ".config", "opencode", ".secrets", "gemini-decision-key");
-const MAX_CHECKS = 8;
+const MAX_CHECKS = 16;
 const AUDIT_MIN_MS = 20_000;
 const AUDIT_EVENTS = 5;
 // Bump when the gate rules change: the cache key and every derived gate
 // include it, so a changed rule re-derives instead of judging stale criteria.
-const GATE_VERSION = "6";
+const GATE_VERSION = "7";
 const LOG_HEAD = 15;
 const LOG_TAIL = 45;
 
@@ -94,6 +99,342 @@ function inputSummary(input) {
   return redactSecrets(clip(input, 260));
 }
 
+// ---------------------------------------------------------------------------
+// Deterministic ledger gate: an edit must be followed by a passing
+// verification command before a completion claim can be accepted. No model,
+// API key, or network call is involved in this check.
+// ---------------------------------------------------------------------------
+
+const EDIT_TOOL_RE =
+  /^(?:functions\.)?(?:write|edit|multiedit|patch|apply_patch|write_file|edit_file|str_replace_editor)$/i;
+const SHELL_TOOL_RE =
+  /^(?:functions\.)?(?:bash|shell|sh|zsh|powershell|pwsh|run_command|terminal|exec|run_terminal_cmd)$/i;
+const IGNORED_EDIT_EXT_RE =
+  /\.(?:md|mdx|mdx?|txt|rst|png|jpe?g|gif|webp|svg|ico|bmp|tiff?|avif)$/i;
+const IGNORED_LOCK_BASENAMES = new Set([
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+  "cargo.lock",
+  "poetry.lock",
+  "uv.lock",
+  "gemfile.lock",
+  "composer.lock",
+  "go.sum",
+]);
+const IGNORED_TARGETS = new Set([
+  "/dev/null",
+  "/dev/stdout",
+  "/dev/stderr",
+  "nul",
+  "null",
+  "$null",
+  "&1",
+  "&2",
+]);
+const DEFAULT_VERIFY_RE = new RegExp(
+  [
+    String.raw`\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|build|lint|check|tsc)\b`,
+    String.raw`\b(?:npm|pnpm|yarn|bun)\s+run\s+[\w:-]*(?:test|lint|check|typecheck|build)[\w:-]*\b`,
+    String.raw`\b(?:npx\s+)?(?:vitest|jest|mocha)\b`,
+    String.raw`\bpytest\b`,
+    String.raw`\b(?:python3?|py)\s+-m\s+(?:pytest|unittest)\b`,
+    String.raw`\bnode\s+--test\b`,
+    String.raw`\bcargo\s+(?:test|build|clippy|check)\b`,
+    String.raw`\bgo\s+(?:test|build|vet)\b`,
+    String.raw`\bmvn\s+(?:test|verify)\b`,
+    String.raw`\bgradle\s+(?:test|check)\b`,
+    String.raw`\bdotnet\s+test\b`,
+    String.raw`\bswift\s+test\b`,
+    String.raw`\b(?:make|just)\s+(?:test|check)\b`,
+    String.raw`\btsc\b`,
+    String.raw`\beslint\b`,
+    String.raw`\bruff\s+check\b`,
+    String.raw`\bprettier\s+--check\b`,
+  ].join("|"),
+  "i",
+);
+const REDIRECT_RE = /(?:^|[^<>&])>>?\s*(?![&])(?:"([^"]+)"|'([^']+)'|([^\s"'|;&]+))/g;
+const ROUTINE_VERIFY_CMD_RE =
+  /\b(?:npm|pnpm|yarn|bun)\b|\b(?:npx|node|python3?|py|deno|cargo|go|mvn|gradle|dotnet|swift|make|just|uv)\b|\b(?:pytest|vitest|jest|mocha|tsc|eslint|prettier|ruff)\b/i;
+
+function verifyPattern() {
+  const custom = String(process.env.SHAN_VERIFY_PATTERN ?? "").trim();
+  if (custom) {
+    try {
+      return new RegExp(custom, "i");
+    } catch (error) {
+      trace("bad SHAN_VERIFY_PATTERN " + String(error).slice(0, 80));
+    }
+  }
+  return DEFAULT_VERIFY_RE;
+}
+
+// Commands can carry the words "npm test" inside an echo or commit message.
+// Match against the command with quoted literals removed so only an actual
+// invocation counts.
+function isVerificationCommand(command) {
+  const core = String(command ?? "").replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, " ");
+  return verifyPattern().test(core);
+}
+
+function ignoredEditPath(path) {
+  const raw = String(path ?? "").trim().replace(/^["']|["']$/g, "");
+  if (!raw) return true;
+  const normalized = raw.replace(/\\/g, "/");
+  const base = normalized.split("/").pop().toLowerCase();
+  if (IGNORED_TARGETS.has(base) || IGNORED_TARGETS.has(raw.toLowerCase())) return true;
+  if (IGNORED_LOCK_BASENAMES.has(base)) return true;
+  return IGNORED_EDIT_EXT_RE.test(base);
+}
+
+// Raw edit path metadata for state/transcript events. A write/edit input has
+// one path; apply_patch may carry several in its patch text.
+function extractEditPaths(input) {
+  if (!input || typeof input !== "object") return [];
+  const out = [];
+  const raw = input.path ?? input.filePath ?? input.file_path ?? input.file ?? input.filepath;
+  if (Array.isArray(raw)) for (const item of raw) if (item) out.push(String(item));
+  else if (raw) out.push(String(raw));
+  if (!out.length && typeof input.patch === "string") {
+    for (const match of input.patch.matchAll(/^\*\*\* (?:Update|Add|Delete) File:\s*(.+)$/gm)) {
+      out.push(match[1].trim());
+    }
+  }
+  if (!out.length && Array.isArray(input.edits)) {
+    for (const edit of input.edits) {
+      const p = edit?.filePath ?? edit?.file_path ?? edit?.path;
+      if (p) out.push(String(p));
+    }
+  }
+  return [...new Set(out)].slice(0, 20);
+}
+
+function commandOf(input) {
+  if (typeof input === "string") return input;
+  if (!input || typeof input !== "object") return "";
+  return String(input.command ?? input.cmd ?? input.script ?? "");
+}
+
+// Parse a shell command into the files it writes. Redirections, tee,
+// touch, rm, mv, cp, sed -i, git apply, git checkout --, git restore.
+function shellEditPaths(command) {
+  const cmd = String(command ?? "");
+  const paths = [];
+  for (const match of cmd.matchAll(REDIRECT_RE)) {
+    const target = match[1] || match[2] || match[3];
+    if (target) paths.push(target);
+  }
+  let mutator = false;
+  for (const segment of cmd.split(/\s*(?:&&|\|\||[;|\n])\s*/)) {
+    const match = segment.match(
+      /^\s*(?:sudo\s+)?(tee|touch|rm|mv|cp|sed\s+-i|perl\s+-pi|git\s+apply|git\s+checkout\s+--|git\s+restore)\b(.*)$/i,
+    );
+    if (!match) continue;
+    mutator = true;
+    if (/^git\s+apply/i.test(match[1])) {
+      paths.push("patch");
+      continue;
+    }
+    const tokens = (match[2].match(/"[^"]*"|'[^']*'|\S+/g) || []).map((token) =>
+      token.replace(/^["']|["']$/g, ""),
+    );
+    if (/^sed\s+-i/i.test(match[1])) {
+      const nonFlags = tokens.filter((token) => !token.startsWith("-") && !/^\d+$/.test(token));
+      // The first non-flag token is the sed script; the remaining tokens are files.
+      paths.push(...(nonFlags.length > 1 ? nonFlags.slice(1) : nonFlags));
+      continue;
+    }
+    for (const token of tokens) {
+      if (!token || token.startsWith("-") || /^\d+$/.test(token)) continue;
+      paths.push(token);
+    }
+  }
+  if (!paths.length) return mutator ? { edit: true, path: "file" } : { edit: false, path: "" };
+  const meaningful = paths.filter((path) => path && !ignoredEditPath(path));
+  if (!meaningful.length) return { edit: false, path: "" };
+  return { edit: true, path: meaningful[0] };
+}
+
+function editInfo(event) {
+  const tool = String(event?.tool ?? "");
+  if (EDIT_TOOL_RE.test(tool)) {
+    let paths = Array.isArray(event.paths) ? event.paths : [];
+    if (!paths.length && event.input && typeof event.input === "object") paths = extractEditPaths(event.input);
+    if (!paths.length && typeof event.input === "string") {
+      const match = event.input.match(
+        /^path=([^|\n]+?)(?:\s+(?:offset|limit|fullPage|viewport|url|selector|mobile|deviceScaleFactor)=|\s*\|)/,
+      );
+      if (match) paths = [match[1].trim()];
+    }
+    if (!paths.length) return { edit: true, path: "file" };
+    const meaningful = paths.filter((path) => path && !ignoredEditPath(path));
+    if (!meaningful.length) return { edit: false, path: "" };
+    return { edit: true, path: meaningful[0] };
+  }
+  if (SHELL_TOOL_RE.test(tool)) {
+    const command =
+      typeof event.cmd === "string" && event.cmd
+        ? event.cmd
+        : typeof event.input === "object"
+          ? commandOf(event.input)
+          : String(event.input ?? "");
+    if (!command) return { edit: false, path: "" };
+    if (isVerificationCommand(command)) return { edit: false, path: "" };
+    return shellEditPaths(command);
+  }
+  return { edit: false, path: "" };
+}
+
+function isVerificationEvent(event) {
+  const tool = String(event?.tool ?? "");
+  if (!SHELL_TOOL_RE.test(tool)) return false;
+  const command =
+    typeof event.cmd === "string" && event.cmd
+      ? event.cmd
+      : typeof event.input === "object"
+        ? commandOf(event.input)
+        : String(event.input ?? "");
+  if (!command) return false;
+  return isVerificationCommand(command);
+}
+
+// A tool's status being "completed" only means OpenCode ran it, not that the
+// command exited zero. Read failure markers from the captured output and the
+// tool error status; a custom command with an unusual nonzero format may be
+// misread (configure SHAN_VERIFY_PATTERN for those).
+function verificationPassed(event) {
+  if (!event || event.ok === false || event.status === "error") return false;
+  const out = String(event.out ?? event.output ?? "");
+  if (/\b(?:exit code|exit status|exited with code)\s+(?!0\b)\d+/i.test(out)) return false;
+  if (/\bcommand failed\b/i.test(out)) return false;
+  if (/(?:^|[\s#])fail\s+[1-9]\d*/i.test(out)) return false;
+  if (/\b[1-9]\d*\s+(?:tests?|checks?|assertions?)\s+(?:failed|failing)\b/i.test(out)) return false;
+  if (/\bTests?:\s+.*\b[1-9]\d*\s+failed\b/i.test(out)) return false;
+  if (/\bTest Files?\s+\d+\s+failed\b/i.test(out)) return false;
+  if (/\bFAILED\b/.test(out)) return false;
+  if (/\bAssertionError\b/.test(out)) return false;
+  if (/\bnpm ERR!\b/i.test(out)) return false;
+  if (/\berror TS\d+\b/i.test(out)) return false;
+  if (/\berror\[E\d+\]/i.test(out)) return false;
+  if (/(?:^|\n)\s*error(?::|\[)/i.test(out)) return false;
+  if (/\b[1-9]\d*\s+errors?\b/i.test(out)) return false;
+  return true;
+}
+
+// Replay the events in an item's window in chronological order. Any edit
+// (other than docs/images/lockfiles) resets verification; a later passing
+// verification command satisfies the ledger until the next edit.
+function ledgerVerdict(events) {
+  let edited = false;
+  let verified = false;
+  let lastEditPath = "";
+  let failedSinceEdit = false;
+  for (const event of Array.isArray(events) ? events : []) {
+    if (!event || /^todowrite$/i.test(String(event.tool ?? ""))) continue;
+    const edit = editInfo(event);
+    if (edit.edit) {
+      edited = true;
+      verified = false;
+      failedSinceEdit = false;
+      lastEditPath = edit.path || "file";
+      continue;
+    }
+    if (isVerificationEvent(event)) {
+      const passed = verificationPassed(event);
+      if (edited) {
+        if (passed) {
+          verified = true;
+          failedSinceEdit = false;
+        } else {
+          verified = false;
+          failedSinceEdit = true;
+        }
+      }
+    }
+  }
+  return { edited, verified, lastEditPath, failedSinceEdit };
+}
+
+function ledgerCheck(verdict) {
+  const check = {
+    id: "ledger:verify",
+    skill: "",
+    source: "ledger",
+    text: "since the last file edit in this session, a verification command ran and passed (tests, build, lint, or type-check); documentation, image, and lockfile edits do not require verification",
+    label: "run a passing verification after the last edit",
+    state: "met",
+  };
+  return updateLedgerCheck(check, verdict);
+}
+
+function updateLedgerCheck(check, verdict) {
+  if (!verdict?.edited || verdict.verified) {
+    check.state = "met";
+    check.label = "run a passing verification after the last edit";
+    check.text =
+      "since the last file edit in this session, a verification command ran and passed (tests, build, lint, or type-check); documentation, image, and lockfile edits do not require verification";
+    return check;
+  }
+  check.state = "unmet";
+  const where = verdict.lastEditPath || "the last edit";
+  if (verdict.failedSinceEdit) {
+    check.label = "rerun the failing verification after the last edit";
+    check.text = `the last verification command after the edit to ${where} failed; rerun a passing verification`;
+  } else {
+    check.label = "run a passing verification after the last edit";
+    check.text = `the edit to ${where} has no passing verification command after it; run a passing verification`;
+  }
+  return check;
+}
+
+function isBlockingCheck(check) {
+  return (
+    check?.id === "ledger:verify" ||
+    check?.id === "skills:decide" ||
+    /:load$/.test(String(check?.id ?? ""))
+  );
+}
+
+function applyDeterministicState(check, { loaded, ledger }) {
+  if (!isBlockingCheck(check)) return false;
+  const before = check.state;
+  const beforeLabel = check.label;
+  const beforeText = check.text;
+  if (check.id === "skills:decide") check.state = "unmet";
+  else if (/:load$/.test(String(check.id))) check.state = loaded.has(check.skill) ? "met" : "unmet";
+  else if (check.id === "ledger:verify") updateLedgerCheck(check, ledger);
+  return check.state !== before || check.label !== beforeLabel || check.text !== beforeText;
+}
+
+// Deterministic evidence window: the in-memory ledger plus the append-only
+// on-disk event log, deduplicated, in chronological order.
+function ledgerEventsFor(state, sessionID, since) {
+  const memory = (Array.isArray(state?.events) ? state.events : []).filter((event) => (event?.t ?? 0) >= since);
+  const disk = sessionID ? readEvents(sessionID, since) : [];
+  const seen = new Set();
+  const merged = [];
+  for (const event of [...disk, ...memory].sort((a, b) => (a?.t ?? 0) - (b?.t ?? 0))) {
+    const key = `${event.t}|${event.tool}|${event.cmd ?? ""}|${
+      Array.isArray(event.paths) ? event.paths.join(",") : ""
+    }|${String(event.input ?? "").slice(0, 80)}|${String(event.out ?? "").slice(0, 80)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(event);
+  }
+  return merged.slice(-400);
+}
+
+function computeLedger(state, sessionID, item) {
+  const since = item?.createdAt ?? item?.startedAt ?? 0;
+  let events = ledgerEventsFor(state, sessionID, since);
+  if (!events.length && since > 0) events = ledgerEventsFor(state, sessionID, 0);
+  return ledgerVerdict(events);
+}
+
 function decisionKey() {
   const env = process.env.GEMINI_DECISION_API_KEY || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
   if (env && env.trim()) return env.trim();
@@ -104,6 +445,14 @@ function decisionKey() {
   }
 }
 
+// The judge is optional. With no key, or with SHAN_JUDGE=off, semantic checks
+// stay advisory/unknown and no request leaves the machine.
+function judgeEnabled() {
+  const flag = String(process.env.SHAN_JUDGE ?? "").trim().toLowerCase();
+  if (["off", "0", "false", "no", "disabled"].includes(flag)) return false;
+  return Boolean(decisionKey());
+}
+
 const ASK_MIN_GAP_MS = 10_000;
 let apiBackoffUntil = 0;
 let lastAskAt = 0;
@@ -111,6 +460,10 @@ let lastAskAt = 0;
 // One request, many typed questions. The model returns labels and
 // probabilities, never prose, so nothing here parses a judgement.
 async function ask(input, questions, { bypassGap = false } = {}) {
+  if (!judgeEnabled()) {
+    trace("decision disabled");
+    return null;
+  }
   const now = Date.now();
   if (now < apiBackoffUntil) {
     trace("decision cooldown");
@@ -414,7 +767,7 @@ function loadCheck(id, loaded = false) {
     skill: id,
     text: `the skill ${id} was loaded (a skill call) in this work log`,
     label: `load ${id}`,
-    state: loaded ? "met" : "unknown",
+    state: loaded ? "met" : "unmet",
   };
 }
 
@@ -423,13 +776,24 @@ function loadCheck(id, loaded = false) {
 // list comes from the item's `[skills: …]` annotation; the plugin never guesses
 // it. An unannotated item gets one line asking for that decision, so it cannot
 // close undecided.
-async function resolveItem(ctx, item, state) {
+async function resolveItem(ctx, item, state, sessionID) {
   const skills = Array.isArray(item.skills) ? item.skills : [];
   const bound = skills.filter((id) => id && id.toLowerCase() !== "none");
+  const loaded = new Set(Array.isArray(state?.loadedSkills) ? state.loadedSkills : []);
+  const ledger = computeLedger(state, sessionID, item);
+  const deterministic = { loaded, ledger };
   const sources = await skillSources(ctx, bound);
   const key = gateKeyOf(sources);
   const settled = item.checks?.length && !gateIsFallback(item) && item.gateKey === key;
-  if (settled) return false;
+  if (settled) {
+    // Deterministic lines are facts about the ledger and loaded skills, not
+    // judged claims, so they stay current even when the gate shape is settled.
+    let changed = false;
+    for (const check of item.checks) {
+      if (applyDeterministicState(check, deterministic)) changed = true;
+    }
+    return changed;
+  }
 
   // A re-derived gate must not forget a line that was already met: the model
   // edits the item and its annotation constantly, and a reset mark reads as a
@@ -443,8 +807,8 @@ async function resolveItem(ctx, item, state) {
   };
   add(positionCheck());
   if (!skills.length) add(decisionCheck());
-  const loaded = new Set(Array.isArray(state?.loadedSkills) ? state.loadedSkills : []);
   for (const id of bound) add(loadCheck(id, loaded.has(id)));
+  add(ledgerCheck(ledger));
   for (const source of sources) {
     trace(`gate-source ${source.id} authored=${source.gate.length}`);
     for (const [index, text] of source.gate.entries()) add(checkOf(text, source.id, index + 1));
@@ -454,6 +818,7 @@ async function resolveItem(ctx, item, state) {
   if (!sources.some((source) => source.gate.length)) {
     add(outcomeCheck());
   }
+  for (const check of checks) applyDeterministicState(check, deterministic);
   item.checks = checks.slice(0, MAX_CHECKS);
   delete item.priorChecks;
   item.gateKey = key;
@@ -665,7 +1030,7 @@ function nextGap(item) {
 }
 
 function isDeterministicCheck(check) {
-  return check.id === "skills:decide" || /:load$/.test(String(check.id ?? ""));
+  return isBlockingCheck(check);
 }
 
 // Only surface genuinely actionable gaps: deterministic checks immediately,
@@ -788,6 +1153,14 @@ function recordEvent(sessionID, state, tool, input, event) {
     input: inputSummary(input),
     out: clipEvidence(resultText(event), 600),
   };
+  if (EDIT_TOOL_RE.test(String(tool))) {
+    const paths = extractEditPaths(input);
+    if (paths.length) entry.paths = paths;
+  }
+  if (SHELL_TOOL_RE.test(String(tool))) {
+    const command = redactSecrets(commandOf(input));
+    if (command) entry.cmd = command.length > 4000 ? command.slice(0, 4000) : command;
+  }
   state.events.push(entry);
   if (state.events.length > 300) state.events.splice(0, state.events.length - 300);
   try {
@@ -861,16 +1234,26 @@ async function transcriptLog(ctx, sessionID, since) {
           messageTime;
         if (since && time && time < since) continue;
         const input = part.state?.input ?? part.input ?? "";
+        const toolName = String(part.name ?? "tool");
         const result = partText(part) || part.state?.output || part.state?.result || "";
-        out.push({
+        const entry = {
           t: time || 0,
-          tool: String(part.name ?? "tool"),
-          skill: /^skill$/i.test(String(part.name ?? "")) ? String(input?.id ?? input?.name ?? "") : "",
+          tool: toolName,
+          skill: /^skill$/i.test(toolName) ? String(input?.id ?? input?.name ?? "") : "",
           ok: part.state?.status === "completed",
           input: inputSummary(input),
           out: clipEvidence(result, 600),
           _src: "transcript",
-        });
+        };
+        if (EDIT_TOOL_RE.test(toolName)) {
+          const paths = extractEditPaths(input);
+          if (paths.length) entry.paths = paths;
+        }
+        if (SHELL_TOOL_RE.test(toolName)) {
+          const command = redactSecrets(commandOf(input));
+          if (command) entry.cmd = command.length > 4000 ? command.slice(0, 4000) : command;
+        }
+        out.push(entry);
       }
     }
     return out.slice(-400);
@@ -977,8 +1360,17 @@ async function judgeChecks(checks, digest, opts) {
 }
 
 async function audit(ctx, sessionID, state, item, reason) {
-  const open = item.checks.filter((check) => check.state !== "met");
+  await resolveItem(ctx, item, state, sessionID);
+  const blockingOpen = item.checks.filter((check) => isBlockingCheck(check) && check.state !== "met");
+  if (blockingOpen.length) {
+    trace(`[${tag(sessionID)}] audit blocked reason=${reason} open=${blockingOpen.map((check) => check.id).join(",")}`);
+    return "blocked";
+  }
+  // Only optional, model-judged lines go to the judge; deterministic lines
+  // are already decided from the ledger and loaded skills above.
+  const open = item.checks.filter((check) => !isBlockingCheck(check) && check.state !== "met");
   if (!open.length) return "ok";
+  if (!judgeEnabled()) return "skipped";
   const openAtStart = open.length;
   // Evidence is what happened for this item, so the window opens at the item's
   // creation. But the model often writes even the first version of a plan entry
@@ -1118,7 +1510,7 @@ export default {
             }
             return;
           }
-          if (await resolveItem(ctx, item, state)) {
+          if (await resolveItem(ctx, item, state, sessionID)) {
             await save(ctx, sessionID, state);
             trace(
               `[${tag(sessionID)}] resolve item=${state.items.indexOf(item) + 1} skills=${item.skills.join(",") || "-"} checks=${item.checks.length} key=${item.gateKey}`,
@@ -1171,7 +1563,11 @@ export default {
           }
 
           const item = currentItem(state);
-          if (!item || !item.checks?.length) return;
+          if (!item) return;
+          if (await resolveItem(ctx, item, state, sessionID)) {
+            await save(ctx, sessionID, state);
+          }
+          if (!item.checks?.length) return;
           // A footer is debt, not status: append it only while an actionable
           // gap exists, or once as a clearance mark when the item hits all met.
           if (event.status === "completed" && !isExecute) {
@@ -1187,6 +1583,7 @@ export default {
           }
 
           if (
+            judgeEnabled() &&
             !state.auditing &&
             Date.now() - (item.auditedAt ?? 0) >= (item.auditGap ?? AUDIT_MIN_MS) &&
             state.events.filter((entry) => entry.t >= (item.auditedAt ?? item.startedAt ?? 0)).length >= AUDIT_EVENTS
@@ -1226,32 +1623,38 @@ export default {
             const before = state.items.map((entry) => ({ text: entry.text, status: entry.status }));
             mergeTodos(state, todos);
 
-            // Audit every item this call newly claims complete, before the
-            // claim is accepted. The pointer may already have moved to the next
-            // item. A text rewritten with appended evidence is the same item,
-            // so it is not a new claim.
+            // A claim is accepted only when the deterministic gate passes; the
+            // optional judge is advisory and never blocks. Rejected claims stay
+            // in_progress. The pointer may already have moved to the next item.
             const claimed = newClaims(before, state.items, todos);
             let auditUnavailable = false;
             const rejectedList = [];
             for (const entry of claimed) {
-              await resolveItem(ctx, entry, state);
-              // A bulk claim can fire several audits in a row and hit the
-              // decision API's rate limit. On API unavailability, fail open
-              // (do not reject as incomplete) and stop auditing the burst.
-              const verdict = await audit(ctx, sessionID, state, entry, "claim");
-              if (verdict === "unavailable") {
-                auditUnavailable = true;
-                trace(`[${tag(sessionID)}] audit-skipped unavailable`);
-                break;
+              await resolveItem(ctx, entry, state, sessionID);
+              const blockingOpen = entry.checks.filter((check) => isBlockingCheck(check) && check.state !== "met");
+              if (blockingOpen.length) {
+                entry.status = "in_progress";
+                rejectedList.push(entry);
+                continue;
               }
-              if (entry.checks.some((check) => check.state !== "met")) {
+              if (
+                judgeEnabled() &&
+                entry.checks.some((check) => !isBlockingCheck(check) && check.state !== "met")
+              ) {
+                const verdict = await audit(ctx, sessionID, state, entry, "claim");
+                if (verdict === "unavailable") {
+                  auditUnavailable = true;
+                  trace(`[${tag(sessionID)}] audit-skipped unavailable`);
+                }
+              }
+              if (entry.checks.some((check) => isBlockingCheck(check) && check.state !== "met")) {
                 entry.status = "in_progress";
                 rejectedList.push(entry);
               }
             }
 
             const item = currentItem(state);
-            if (item) await resolveItem(ctx, item, state);
+            if (item) await resolveItem(ctx, item, state, sessionID);
 
             const rejected = rejectedList[0];
             // Keep the ledger in step with what actually stayed completed after
@@ -1259,14 +1662,25 @@ export default {
             markCompleted(state);
             let note = "Work-state: no open item.";
             if (rejected) {
-              const open = rejected.checks.filter((check) => check.state !== "met");
+              const open = rejected.checks.filter(
+                (check) => check.state !== "met" && (isBlockingCheck(check) || check.state === "unmet"),
+              );
               note = `Work-state: item "${clip(rejected.text, 80)}" is NOT complete. Open gate lines: ${open.map((check) => check.label).join(", ")}. It stays in_progress.`;
             } else if (auditUnavailable) {
               note = "Work-state: audit skipped (decision API unavailable); continuing.";
             } else if (item) {
               note = `Work-state: item "${clip(item.text, 80)}" in progress (${metCount(item)}/${item.checks.length} gate lines met).`;
             } else if (claimed.length) {
-              note = `Work-state: item "${clip(claimed[claimed.length - 1].text, 80)}" complete (all gate lines met).`;
+              const last = claimed[claimed.length - 1];
+              const allMet = last.checks.every((check) => check.state === "met");
+              const advisoryUnmet = last.checks
+                .filter((check) => !isBlockingCheck(check) && check.state === "unmet")
+                .map((check) => check.id);
+              note = allMet
+                ? `Work-state: item "${clip(last.text, 80)}" complete (all gate lines met).`
+                : advisoryUnmet.length
+                  ? `Work-state: item "${clip(last.text, 80)}" complete (deterministic gate met; advisory unmet: ${advisoryUnmet.join(", ")}).`
+                  : `Work-state: item "${clip(last.text, 80)}" complete (deterministic gate met).`;
             }
             if (event.status === "completed") {
               event.result = appendText(event.result, note);
@@ -1290,7 +1704,12 @@ export default {
           await serial(sessionID, async () => {
             const state = await load(ctx, sessionID);
             const item = currentItem(state);
-            if (!item || !item.checks?.length) return;
+            if (!item) return;
+            if (await resolveItem(ctx, item, state, sessionID)) {
+              await save(ctx, sessionID, state);
+            }
+            if (!item.checks?.length) return;
+            if (!judgeEnabled()) return;
             if (Date.now() - (state.lastAudit || 0) < 5_000) return;
             await audit(ctx, sessionID, state, item, "idle");
           });
@@ -1311,4 +1730,4 @@ export default {
 };
 
 // Exported for the offline test; not used by OpenCode.
-export const __test = { authoredGate, gateIsFallback, labelOf, parseSkillAnnotation, mergeTodos, newClaims, markLoaded, actionableGap, workNote, footer, normText, pruneTodos, markCompleted, resolveItem, clipEvidence, redactSecrets, partText, gatherEvidence, sameItem, evidenceDigest };
+export const __test = { authoredGate, gateIsFallback, labelOf, parseSkillAnnotation, mergeTodos, newClaims, markLoaded, actionableGap, workNote, footer, normText, pruneTodos, markCompleted, resolveItem, clipEvidence, redactSecrets, partText, gatherEvidence, sameItem, evidenceDigest, isBlockingCheck, judgeEnabled, ledgerVerdict, verificationPassed, shellEditPaths, editInfo };

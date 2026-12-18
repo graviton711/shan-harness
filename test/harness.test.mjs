@@ -108,15 +108,17 @@ test("work-state: windowWidened session-wide audit-recheck is NOT blocked by ASK
   }
 });
 
-test("work-state: bulk todowrite claims audit item #2 instead of skipping via ASK_MIN_GAP_MS", async () => {
+test("work-state: bulk todowrite claims audit item #2 instead of skipping via ASK_MIN_GAP_MS (advisory)", async () => {
   const origFetch = globalThis.fetch;
   const origKey = process.env.GEMINI_DECISION_API_KEY;
   process.env.GEMINI_DECISION_API_KEY = "test-fake-key";
   let fetchCalls = 0;
+  const auditedOwners = [];
   globalThis.fetch = async (_url, init) => {
     fetchCalls++;
     const body = JSON.parse(init.body);
     const isSecond = String(body.input).includes("Second unverified task");
+    auditedOwners.push(isSecond ? "second" : "first");
     const answers = Object.fromEntries(
       Object.keys(body.questions).map((k) => [k, { noul: isSecond ? 0.05 : 0.95 }]),
     );
@@ -164,7 +166,14 @@ test("work-state: bulk todowrite claims audit item #2 instead of skipping via AS
     await todoAfter(ev);
     await dispose();
     assert.ok(fetchCalls >= 2, `expected >= 2 fetch calls for 2 claimed items, got ${fetchCalls}`);
-    assert.ok(String(ev.result.content).includes("NOT complete"), `second failing claim should be rejected, got: ${ev.result.content}`);
+    assert.ok(auditedOwners.includes("first") && auditedOwners.includes("second"), `judge must audit both claims, got ${JSON.stringify(auditedOwners)}`);
+    const saved = store.get("ws/ses_bulk_claims");
+    assert.equal(saved.items[0].status, "completed");
+    assert.equal(saved.items[1].status, "completed", "advisory judge cannot block the deterministic pass");
+    const advisoryUnmet = saved.items[1].checks.filter((check) => !ws.isBlockingCheck(check) && check.state === "unmet");
+    assert.ok(advisoryUnmet.length >= 1, "second item's low judge score is recorded as advisory unmet");
+    assert.ok(String(ev.result.content).includes("complete (deterministic gate met; advisory unmet:"), `advisory note should name the unmet line, got: ${ev.result.content}`);
+    assert.ok(!String(ev.result.content).includes("NOT complete"));
   } finally {
     globalThis.fetch = origFetch;
     if (origKey === undefined) delete process.env.GEMINI_DECISION_API_KEY;
@@ -274,6 +283,346 @@ test("work-state: mergeTodos re-adding same skill tag after temporary drop does 
   ws.mergeTodos(st, [{ content: "Audit module layout without tag [skills: testing]", status: "in_progress" }]);
   assert.equal(st.items[0].gateKey, "abc123");
   assert.equal(st.items[0].auditedAt, 99999);
+});
+
+let wsSessionSeq = 0;
+async function createWorkStateHarness({ skills = [] } = {}) {
+  const store = new Map();
+  const hooks = { session: {}, tool: [] };
+  const mockCtx = {
+    storage: { get: async (k) => store.get(k), set: async (k, v) => store.set(k, v) },
+    skill: { list: async () => ({ data: skills }) },
+    session: {
+      hook: async (name, fn) => {
+        hooks.session[name] = fn;
+        return { dispose() {} };
+      },
+      context: async () => [],
+      get: async () => ({}),
+    },
+    tool: {
+      hook: async (name, fn) => {
+        hooks.tool.push({ name, fn });
+        return { dispose() {} };
+      },
+    },
+  };
+  const dispose = await wsPlugin.setup(mockCtx);
+  const afters = hooks.tool.filter((h) => h.name === "execute.after").map((h) => h.fn);
+  const before = hooks.tool.find((h) => h.name === "execute.before")?.fn;
+  return {
+    store,
+    hooks,
+    dispose,
+    todoBefore: before,
+    toolAfter: afters[0],
+    todoAfter: afters[1],
+    idleHook: hooks.session["experimental.idle"],
+    sessionID: `ses_ws_${Date.now()}_${++wsSessionSeq}`,
+  };
+}
+
+async function writeTodos(todoAfter, sessionID, todos, resultText = "Todos updated") {
+  const event = {
+    tool: "todowrite",
+    sessionID,
+    status: "completed",
+    input: { todos },
+    result: { content: resultText },
+  };
+  await todoAfter(event);
+  return event;
+}
+
+async function recordToolCall(h, tool, input, { status = "completed", out = "ok" } = {}) {
+  const event = {
+    tool,
+    sessionID: h.sessionID,
+    status,
+    input,
+    result: { content: out },
+    ...(status === "error" ? { error: { message: out } } : {}),
+  };
+  await h.toolAfter(event);
+  return event;
+}
+
+async function withNoNetworkJudge(fn) {
+  const saved = {
+    SHAN_JUDGE: process.env.SHAN_JUDGE,
+    SHAN_VERIFY_PATTERN: process.env.SHAN_VERIFY_PATTERN,
+    GEMINI_DECISION_API_KEY: process.env.GEMINI_DECISION_API_KEY,
+    GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    GOOGLE_API_KEY: process.env.GOOGLE_API_KEY,
+  };
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  process.env.SHAN_JUDGE = "off";
+  delete process.env.GEMINI_DECISION_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  delete process.env.GOOGLE_API_KEY;
+  globalThis.fetch = async () => {
+    fetchCalls++;
+    throw new Error("key-free gate must not call fetch");
+  };
+  try {
+    return await fn(() => fetchCalls);
+  } finally {
+    globalThis.fetch = originalFetch;
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+test("work-state deterministic key-free gate blocks an edit claim until a passing verification runs", async () => {
+  await withNoNetworkJudge(async (fetchCalls) => {
+    const h = await createWorkStateHarness();
+    try {
+      const text = "Fix calculator subtraction [skills: none]";
+      await writeTodos(h.todoAfter, h.sessionID, [{ content: text, status: "in_progress" }]);
+      await recordToolCall(h, "write", { filePath: "src/calc.js", content: "export const subtract = (a, b) => a - b" });
+
+      const blocked = await writeTodos(h.todoAfter, h.sessionID, [{ content: text, status: "completed" }]);
+      assert.match(blocked.result.content, /NOT complete/, `edit without verification must be blocked, got: ${blocked.result.content}`);
+      assert.match(blocked.result.content, /run a passing verification after the last edit/i);
+      const savedBlocked = h.store.get("ws/" + h.sessionID);
+      assert.equal(savedBlocked.items[0].status, "in_progress", "blocked item stays in_progress");
+      assert.equal(
+        savedBlocked.items[0].checks.find((check) => check.id === "ledger:verify")?.state,
+        "unmet",
+        "ledger:verify must be deterministically unmet",
+      );
+      assert.equal(fetchCalls(), 0, "deterministic gate must not call fetch");
+
+      await recordToolCall(h, "shell", { command: "npm test" }, { out: "# tests 3\n# pass 3\n# fail 0" });
+      const accepted = await writeTodos(h.todoAfter, h.sessionID, [{ content: text, status: "completed" }]);
+      assert.ok(!/NOT complete/.test(accepted.result.content), `passing verification should accept claim, got: ${accepted.result.content}`);
+      assert.match(accepted.result.content, /complete/i);
+      const savedAccepted = h.store.get("ws/" + h.sessionID);
+      assert.equal(savedAccepted.items[0].status, "completed");
+      assert.equal(savedAccepted.items[0].checks.find((check) => check.id === "ledger:verify")?.state, "met");
+      assert.equal(fetchCalls(), 0, "key-free verification path must not call fetch");
+    } finally {
+      await h.dispose();
+    }
+  });
+});
+
+test("work-state deterministic key-free gate rejects stale and failed verification", async () => {
+  await withNoNetworkJudge(async () => {
+    const h = await createWorkStateHarness();
+    try {
+      const text = "Fix calculator subtraction [skills: none]";
+      await writeTodos(h.todoAfter, h.sessionID, [{ content: text, status: "in_progress" }]);
+
+      await recordToolCall(h, "shell", { command: "npm test" }, { out: "# pass 3\n# fail 0" });
+      await recordToolCall(h, "edit", { filePath: "src/calc.js", oldString: "a + b", newString: "a - b" });
+      const stale = await writeTodos(h.todoAfter, h.sessionID, [{ content: text, status: "completed" }]);
+      assert.match(stale.result.content, /NOT complete/, "verification before the last edit is stale");
+
+      await recordToolCall(h, "shell", { command: "npm test" }, { out: "not ok 2 - subtract\n# tests 3\n# pass 2\n# fail 1" });
+      const failed = await writeTodos(h.todoAfter, h.sessionID, [{ content: text, status: "completed" }]);
+      assert.match(failed.result.content, /NOT complete/, "failed verification must keep the claim blocked");
+      assert.match(failed.result.content, /failing verification/i);
+      assert.equal(
+        h.store.get("ws/" + h.sessionID).items[0].checks.find((check) => check.id === "ledger:verify")?.state,
+        "unmet",
+      );
+
+      await recordToolCall(h, "shell", { command: "npm test" }, { out: "# pass 3\n# fail 0" });
+      const accepted = await writeTodos(h.todoAfter, h.sessionID, [{ content: text, status: "completed" }]);
+      assert.ok(!/NOT complete/.test(accepted.result.content), `rerun passing verification should accept, got: ${accepted.result.content}`);
+    } finally {
+      await h.dispose();
+    }
+  });
+});
+
+test("work-state deterministic key-free gate ignores docs/images/lockfiles and catches shell source edits", async () => {
+  await withNoNetworkJudge(async () => {
+    const docsHarness = await createWorkStateHarness();
+    try {
+      const text = "Document the change [skills: none]";
+      await writeTodos(docsHarness.todoAfter, docsHarness.sessionID, [{ content: text, status: "in_progress" }]);
+      await recordToolCall(docsHarness, "write", { filePath: "README.md", content: "# docs" });
+      await recordToolCall(docsHarness, "write", { filePath: "assets/diagram.png", content: "binary" });
+      await recordToolCall(docsHarness, "write", { filePath: "package-lock.json", content: "{}" });
+      const accepted = await writeTodos(docsHarness.todoAfter, docsHarness.sessionID, [{ content: text, status: "completed" }]);
+      assert.ok(!/NOT complete/.test(accepted.result.content), `docs/images/lockfiles need no verification, got: ${accepted.result.content}`);
+    } finally {
+      await docsHarness.dispose();
+    }
+
+    const shellHarness = await createWorkStateHarness();
+    try {
+      const text = "Patch app via shell [skills: none]";
+      await writeTodos(shellHarness.todoAfter, shellHarness.sessionID, [{ content: text, status: "in_progress" }]);
+      await recordToolCall(shellHarness, "shell", { command: 'echo "export const x = 1" > src/app.js' });
+      const blocked = await writeTodos(shellHarness.todoAfter, shellHarness.sessionID, [{ content: text, status: "completed" }]);
+      assert.match(blocked.result.content, /NOT complete/, "shell redirect source edit must require verification");
+
+      await recordToolCall(shellHarness, "shell", { command: "echo done > README.md" });
+      await recordToolCall(shellHarness, "shell", { command: "node --test" }, { out: "# tests 2\n# pass 2\n# fail 0" });
+      const accepted = await writeTodos(shellHarness.todoAfter, shellHarness.sessionID, [{ content: text, status: "completed" }]);
+      assert.ok(!/NOT complete/.test(accepted.result.content), `shell edit followed by passing node --test should accept, got: ${accepted.result.content}`);
+    } finally {
+      await shellHarness.dispose();
+    }
+  });
+});
+
+test("work-state deterministic key-free gate blocks missing skill annotation and unloaded bound skill", async () => {
+  await withNoNetworkJudge(async () => {
+    const noTag = await createWorkStateHarness();
+    try {
+      const text = "Fix the layout";
+      await writeTodos(noTag.todoAfter, noTag.sessionID, [{ content: text, status: "in_progress" }]);
+      const blocked = await writeTodos(noTag.todoAfter, noTag.sessionID, [{ content: text, status: "completed" }]);
+      assert.match(blocked.result.content, /NOT complete/);
+      assert.match(blocked.result.content, /record \[skills:/i);
+      const saved = noTag.store.get("ws/" + noTag.sessionID);
+      assert.equal(saved.items[0].checks.find((check) => check.id === "skills:decide")?.state, "unmet");
+    } finally {
+      await noTag.dispose();
+    }
+
+    const skillId = `gate-test-skill-${Date.now()}`;
+    const bound = await createWorkStateHarness({
+      skills: [{ id: skillId, name: skillId, content: `\n# ${skillId}\n` }],
+    });
+    try {
+      const text = `Apply ${skillId} [skills: ${skillId}]`;
+      await writeTodos(bound.todoAfter, bound.sessionID, [{ content: text, status: "in_progress" }]);
+      const blocked = await writeTodos(bound.todoAfter, bound.sessionID, [{ content: text, status: "completed" }]);
+      assert.match(blocked.result.content, /NOT complete/);
+      assert.match(blocked.result.content, new RegExp(`load ${skillId}`, "i"));
+      assert.equal(
+        bound.store.get("ws/" + bound.sessionID).items[0].checks.find((check) => check.id === `${skillId}:load`)?.state,
+        "unmet",
+      );
+
+      await recordToolCall(bound, "skill", { name: skillId });
+      const accepted = await writeTodos(bound.todoAfter, bound.sessionID, [{ content: text, status: "completed" }]);
+      assert.ok(!/NOT complete/.test(accepted.result.content), `loading bound skill should unblock, got: ${accepted.result.content}`);
+    } finally {
+      await bound.dispose();
+    }
+  });
+});
+
+test("work-state optional Gemini judge is advisory and cannot block a deterministic pass", async () => {
+  const savedJudge = process.env.SHAN_JUDGE;
+  const savedKey = process.env.GEMINI_DECISION_API_KEY;
+  const originalFetch = globalThis.fetch;
+  process.env.SHAN_JUDGE = "on";
+  process.env.GEMINI_DECISION_API_KEY = "test-fake-key";
+  let fetchCalls = 0;
+  globalThis.fetch = async (_url, init) => {
+    fetchCalls++;
+    const body = JSON.parse(init.body);
+    const answers = Object.fromEntries(Object.keys(body.questions).map((key) => [key, { noul: 0.05 }]));
+    return { ok: true, status: 200, json: async () => ({ answers }) };
+  };
+  const h = await createWorkStateHarness();
+  try {
+    const text = "Adopt direct subtraction and reject string parsing [skills: none]";
+    await writeTodos(h.todoAfter, h.sessionID, [{ content: text, status: "in_progress" }]);
+    await recordToolCall(h, "read", { filePath: "src/calc.js" }, { out: "export function subtract(a, b) { return a - b }" });
+    const claim = await writeTodos(h.todoAfter, h.sessionID, [{ content: text, status: "completed" }]);
+    assert.ok(fetchCalls >= 1, "judge should run when a key is configured");
+    assert.ok(!/NOT complete/.test(claim.result.content), `advisory judge must not block, got: ${claim.result.content}`);
+    const saved = h.store.get("ws/" + h.sessionID);
+    assert.equal(saved.items[0].status, "completed");
+    const advisory = saved.items[0].checks.filter((check) => !ws.isBlockingCheck(check));
+    assert.ok(advisory.some((check) => check.state === "unmet"), "judge verdict is still recorded as an advisory state");
+    assert.ok(saved.items[0].checks.every((check) => !ws.isBlockingCheck(check) || check.state === "met"));
+  } finally {
+    await h.dispose();
+    globalThis.fetch = originalFetch;
+    if (savedJudge === undefined) delete process.env.SHAN_JUDGE;
+    else process.env.SHAN_JUDGE = savedJudge;
+    if (savedKey === undefined) delete process.env.GEMINI_DECISION_API_KEY;
+    else process.env.GEMINI_DECISION_API_KEY = savedKey;
+  }
+});
+
+test("work-state SHAN_JUDGE=off disables the judge even when an API key is present", async () => {
+  const savedJudge = process.env.SHAN_JUDGE;
+  const savedKey = process.env.GEMINI_DECISION_API_KEY;
+  const originalFetch = globalThis.fetch;
+  process.env.SHAN_JUDGE = "off";
+  process.env.GEMINI_DECISION_API_KEY = "test-fake-key";
+  let fetchCalls = 0;
+  globalThis.fetch = async () => {
+    fetchCalls++;
+    throw new Error("judge disabled must not fetch");
+  };
+  const h = await createWorkStateHarness();
+  try {
+    const text = "Adopt direct subtraction [skills: none]";
+    await writeTodos(h.todoAfter, h.sessionID, [{ content: text, status: "in_progress" }]);
+    const claim = await writeTodos(h.todoAfter, h.sessionID, [{ content: text, status: "completed" }]);
+    assert.ok(!/NOT complete/.test(claim.result.content), `key-free deterministic path should accept, got: ${claim.result.content}`);
+    assert.equal(fetchCalls, 0);
+  } finally {
+    await h.dispose();
+    globalThis.fetch = originalFetch;
+    if (savedJudge === undefined) delete process.env.SHAN_JUDGE;
+    else process.env.SHAN_JUDGE = savedJudge;
+    if (savedKey === undefined) delete process.env.GEMINI_DECISION_API_KEY;
+    else process.env.GEMINI_DECISION_API_KEY = savedKey;
+  }
+});
+
+test("work-state idle hook refreshes the deterministic ledger key-free and never fetches", async () => {
+  await withNoNetworkJudge(async (fetchCalls) => {
+    const h = await createWorkStateHarness();
+    try {
+      const text = "Fix calculator subtraction [skills: none]";
+      await writeTodos(h.todoAfter, h.sessionID, [{ content: text, status: "in_progress" }]);
+      await recordToolCall(h, "edit", { filePath: "src/calc.js", oldString: "a + b", newString: "a - b" });
+      await h.idleHook({ sessionID: h.sessionID, background: undefined });
+      let saved = h.store.get("ws/" + h.sessionID);
+      assert.equal(saved.items[0].status, "in_progress");
+      assert.equal(saved.items[0].checks.find((check) => check.id === "ledger:verify")?.state, "unmet");
+      assert.equal(fetchCalls(), 0, "idle audit must stay offline when the judge is off");
+
+      await recordToolCall(h, "shell", { command: "npm test" }, { out: "# tests 3\n# pass 3\n# fail 0" });
+      await h.idleHook({ sessionID: h.sessionID, background: undefined });
+      saved = h.store.get("ws/" + h.sessionID);
+      assert.equal(saved.items[0].checks.find((check) => check.id === "ledger:verify")?.state, "met");
+      assert.equal(fetchCalls(), 0);
+    } finally {
+      await h.dispose();
+    }
+  });
+});
+
+test("work-state SHAN_VERIFY_PATTERN overrides verification detection and quoted text does not count", async () => {
+  await withNoNetworkJudge(async (fetchCalls) => {
+    const savedPattern = process.env.SHAN_VERIFY_PATTERN;
+    process.env.SHAN_VERIFY_PATTERN = "^mycheck\\b";
+    const h = await createWorkStateHarness();
+    try {
+      const text = "Apply custom verification [skills: none]";
+      await writeTodos(h.todoAfter, h.sessionID, [{ content: text, status: "in_progress" }]);
+      await recordToolCall(h, "write", { filePath: "src/app.js", content: "export const x = 1" });
+      await recordToolCall(h, "shell", { command: 'echo "mycheck" && git status' }, { out: "mycheck" });
+      const stillBlocked = await writeTodos(h.todoAfter, h.sessionID, [{ content: text, status: "completed" }]);
+      assert.match(stillBlocked.result.content, /NOT complete/, "a quoted custom verification word inside echo is not a check run");
+
+      await recordToolCall(h, "shell", { command: "mycheck" }, { out: "ok" });
+      const accepted = await writeTodos(h.todoAfter, h.sessionID, [{ content: text, status: "completed" }]);
+      assert.ok(!/NOT complete/.test(accepted.result.content), `custom pattern pass should accept, got: ${accepted.result.content}`);
+      assert.equal(fetchCalls(), 0);
+    } finally {
+      await h.dispose();
+      if (savedPattern === undefined) delete process.env.SHAN_VERIFY_PATTERN;
+      else process.env.SHAN_VERIFY_PATTERN = savedPattern;
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
