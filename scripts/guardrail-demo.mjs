@@ -1,282 +1,281 @@
-// Replays one real work-state claim against the live Decisions API:
-// a plan item is claimed complete after an edit, the gate rejects it, a real
-// three-test npm suite runs, and the next claim is accepted.
-//
-// This is the transcript behind assets/guardrail-demo.gif. It needs the same
-// key as the plugin (~/.config/opencode/.secrets/gemini-decision-key or
-// GEMINI_DECISION_API_KEY) and network access. Use --json for the event list.
+// Key-free, deterministic guardrail demo through the real OpenCode 2 plugin
+// hooks. A plan item is claimed complete after an edit, the deterministic gate
+// rejects it, a real three-test npm suite runs in a temporary project, and the
+// next claim is accepted. No API key, model, or network call is involved: the
+// optional judge is disabled (SHAN_JUDGE=off) and fetch is trapped.
+// Use --json for the event list consumed by scripts/render-demo-gif.py.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import workState from "../opencode/plugins/work-state.js";
+import plugin from "../opencode/plugins/index.js";
 
 const jsonMode = process.argv.includes("--json");
-const plain = process.argv.includes("--no-color") || !process.stdout.isTTY;
+const plain = jsonMode || process.argv.includes("--no-color") || !process.stdout.isTTY;
 const paint = (code, text) => (plain ? text : `\u001b[${code}m${text}\u001b[0m`);
 const dim = (text) => paint("2", text);
 const cyan = (text) => paint("36", text);
 const green = (text) => paint("32", text);
 const red = (text) => paint("31", text);
-const yellow = (text) => paint("33", text);
 const bold = (text) => paint("1", text);
 
-// Record the real token usage of each Decisions API call for the README and
-// for this demo's own report. The response body is still returned untouched.
-const usage = [];
+// The demo must prove the guardrail is offline and key-free: disable the
+// optional judge and trap fetch before the plugin runs.
+const savedJudge = process.env.SHAN_JUDGE;
+const savedVerifyPattern = process.env.SHAN_VERIFY_PATTERN;
+const savedKeys = {
+  GEMINI_DECISION_API_KEY: process.env.GEMINI_DECISION_API_KEY,
+  GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+  GOOGLE_API_KEY: process.env.GOOGLE_API_KEY,
+};
+process.env.SHAN_JUDGE = "off";
+delete process.env.SHAN_VERIFY_PATTERN;
+delete process.env.GEMINI_DECISION_API_KEY;
+delete process.env.GEMINI_API_KEY;
+delete process.env.GOOGLE_API_KEY;
+
 const originalFetch = globalThis.fetch;
-globalThis.fetch = async (url, init) => {
-  const started = performance.now();
-  const response = await originalFetch(url, init);
-  if (/\/decisions$/.test(String(url))) {
-    const originalJson = response.json.bind(response);
-    response.json = async () => {
-      const body = await originalJson();
-      usage.push({
-        ms: Math.round(performance.now() - started),
-        input: body.usage?.total_input_tokens ?? null,
-        output: body.usage?.total_output_tokens ?? null,
-      });
-      return body;
-    };
-  }
-  return response;
+let networkCalls = 0;
+globalThis.fetch = async () => {
+  networkCalls++;
+  throw new Error("guardrail demo must not call fetch");
 };
 
-const sessionID = `demo-${Date.now()}`;
+const sessionID = `demo-${Date.now()}-${process.pid}`;
 const itemText =
-  "Position: adopt direct numeric subtraction in calc.js and reject the string-parsing route because it returns NaN; verify with npm test [skills: none]";
+  "Fix calculator subtraction. Position: adopt direct subtraction and reject string parsing because it returns NaN; verify with npm test [skills: none]";
 const events = [];
-const traceBefore = readTraceOffset();
 
 function emit(kind, text) {
   events.push({ kind, text });
   if (!jsonMode) console.log(text);
 }
 
-function readTraceOffset() {
-  const file = join(tmpdir(), "work-state.log");
-  try {
-    return readFileSync(file, "utf8").length;
-  } catch {
-    return 0;
-  }
+function writeProject(dir) {
+  writeFileSync(
+    join(dir, "package.json"),
+    JSON.stringify(
+      {
+        name: "guardrail-demo",
+        private: true,
+        type: "module",
+        scripts: { test: "node --test calc.test.js" },
+      },
+      null,
+      2,
+    ),
+  );
+  writeFileSync(join(dir, "calc.js"), "export const subtract = (a, b) => a + b;\n");
+  writeFileSync(
+    join(dir, "calc.test.js"),
+    [
+      'import test from "node:test";',
+      'import assert from "node:assert/strict";',
+      'import { subtract } from "./calc.js";',
+      'test("subtracts positive numbers", () => { assert.equal(subtract(5, 3), 2); });',
+      'test("returns a negative result", () => { assert.equal(subtract(1, 3), -2); });',
+      'test("subtracts from zero", () => { assert.equal(subtract(0, 4), -4); });',
+      "",
+    ].join("\n"),
+  );
 }
 
-async function readNewTrace() {
-  const file = join(tmpdir(), "work-state.log");
-  try {
-    const text = await readFile(file, "utf8");
-    return text.slice(traceBefore).split("\n").filter((line) => /audit reason=claim/.test(line));
-  } catch {
-    return [];
-  }
+function runRealTests(dir) {
+  // The demo is itself spawned by `node --test` during the regression suite.
+  // Strip the outer runner's NODE_TEST_CONTEXT so the nested `node --test` in
+  // the temporary project runs instead of skipping as a recursive invocation.
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const res =
+    process.platform === "win32"
+      ? spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", "npm test"], {
+          cwd: dir,
+          encoding: "utf8",
+          timeout: 60_000,
+          windowsHide: true,
+          env,
+        })
+      : spawnSync("npm", ["test"], { cwd: dir, encoding: "utf8", timeout: 60_000, env });
+  const raw = `${res.stdout || ""}\n${res.stderr || ""}`.trim();
+  const pass = Number((raw.match(/^\s*(?:[\u2139#])\s*pass (\d+)\s*$/m) || [])[1] ?? 0);
+  const fail = Number((raw.match(/^\s*(?:[\u2139#])\s*fail (\d+)\s*$/m) || [])[1] ?? 0);
+  const tests = Number((raw.match(/^\s*(?:[\u2139#])\s*tests (\d+)\s*$/m) || [])[1] ?? 0);
+  return { ok: res.status === 0 && pass === 3 && fail === 0, pass, fail, tests, raw };
 }
 
-function shortAudit(line) {
-  const match = String(line).match(/audit reason=claim (.*)$/);
-  return match ? `audit claim ${match[1]}` : String(line);
-}
+const projectDir = mkdtempSync(join(tmpdir(), "shan-guardrail-demo-"));
+let dispose;
+try {
+  writeProject(projectDir);
 
-const store = new Map();
-const hooks = [];
-const history = [];
-const base = Date.now();
-
-const ctx = {
-  storage: {
-    async get(key) {
-      return store.get(key);
+  const store = new Map();
+  const hooks = { session: {}, tool: [] };
+  const ctx = {
+    storage: {
+      async get(key) {
+        return store.get(key);
+      },
+      async set(key, value) {
+        store.set(key, value);
+      },
     },
-    async set(key, value) {
-      store.set(key, value);
+    skill: { list: async () => ({ data: [] }) },
+    session: {
+      hook: async (name, fn) => {
+        hooks.session[name] = fn;
+        return { dispose() {} };
+      },
+      context: async () => [],
+      get: async () => ({ parentID: null }),
     },
-  },
-  session: {
-    async context() {
-      return history;
+    tool: {
+      hook: async (name, fn) => {
+        hooks.tool.push({ name, fn });
+        return { dispose() {} };
+      },
     },
-    async get() {
-      return { parentID: null, agent: "build" };
-    },
-    async hook(name, fn) {
-      hooks.push({ name, fn });
-      return { dispose() {} };
-    },
-  },
-  tool: {
-    async hook(name, fn) {
-      hooks.push({ name, fn });
-      return { dispose() {} };
-    },
-  },
-  skill: {
-    async list() {
-      return [];
-    },
-  },
-};
-
-function toolPart(name, input, output, completed) {
-  return {
-    type: "tool",
-    name,
-    state: { status: "completed", input, content: output },
-    time: { completed },
   };
-}
+  dispose = await plugin.setup(ctx);
 
-function pushAssistant(parts, at) {
-  history.push({
-    type: "assistant",
-    id: `a${history.length + 1}`,
-    time: { created: at },
-    content: [{ type: "text", text: "Working." }, ...parts],
-  });
-}
-
-async function fireTool(tool, input, resultText) {
-  const event = {
-    tool,
-    sessionID,
-    status: "completed",
-    input,
-    result: { content: resultText },
-  };
-  for (const hook of hooks.filter((entry) => entry.name === "execute.after")) {
-    await hook.fn(event);
+  async function fireTool(tool, input, resultText, { status = "completed" } = {}) {
+    const event = {
+      tool,
+      sessionID,
+      status,
+      input,
+      result: { content: resultText },
+    };
+    for (const hook of hooks.tool.filter((entry) => entry.name === "execute.before")) {
+      await hook.fn(event);
+    }
+    for (const hook of hooks.tool.filter((entry) => entry.name === "execute.after")) {
+      await hook.fn(event);
+    }
+    return event;
   }
-  return typeof event.result.content === "string" ? event.result.content : "";
-}
 
-function appended(note, baseText) {
-  return String(note).replace(baseText, "").trim();
-}
+  function appended(event, baseText) {
+    const content = String(event.result?.content ?? "");
+    return content.startsWith(baseText) ? content.slice(baseText.length).trim() : content.trim();
+  }
 
-// The verification turn runs a real npm test against a throwaway project with
-// the same subtract implementation. Its captured output is what the hook sees;
-// nothing in this step is typed by hand.
-function runRealTests() {
-  const dir = mkdtempSync(join(tmpdir(), "shan-guardrail-demo-"));
-  try {
-    writeFileSync(
-      join(dir, "package.json"),
+  const claimStatus = async (status) =>
+    fireTool(
+      "todowrite",
+      { todos: [{ content: itemText, status }] },
+      "Todos updated",
+    );
+
+  emit("meta", dim("shan-harness guardrail demo · deterministic key-free gate"));
+  emit("meta", dim(`session ${sessionID} · judge off · 0 network calls`));
+
+  emit("step", "");
+  emit("step", bold(cyan("turn 1 · the plan names its verification and the edit lands")));
+  emit("plan", `  todowrite  ${itemText}`);
+  await claimStatus("in_progress");
+  const fixed = "export const subtract = (a, b) => a - b;\n";
+  writeFileSync(join(projectDir, "calc.js"), fixed);
+  const writeEvent = await fireTool(
+    "write",
+    { filePath: "calc.js", content: fixed },
+    "Wrote calc.js",
+  );
+  emit("tool", `  write      calc.js  ${green("✔ ok")}`);
+  const writeNote = appended(writeEvent, "Wrote calc.js");
+  if (writeNote) emit("tool-detail", dim(`    ${writeNote}`));
+
+  emit("step", "");
+  emit("step", bold(cyan("turn 2 · assistant claims the item is done")));
+  const claim1 = await claimStatus("completed");
+  const rejected = appended(claim1, "Todos updated");
+  const savedRejected = store.get(`ws/${sessionID}`);
+  emit("claim", "  todowrite  item → completed");
+  emit("reject", red("  ✗ work-state"));
+  for (const line of rejected.split("\n").filter(Boolean)) emit("reject-detail", `    ${red(line)}`);
+
+  emit("step", "");
+  emit("step", bold(cyan("turn 3 · run the verification the gate named (real npm test)")));
+  const testRun = runRealTests(projectDir);
+  if (!testRun.ok) {
+    throw new Error(
+      `real npm test did not pass: ${testRun.pass} pass, ${testRun.fail} fail\n${testRun.raw.slice(-400)}`,
+    );
+  }
+  await fireTool("shell", { command: "npm test" }, testRun.raw);
+  emit("tool", `  shell      npm test  ${green(`✔ ${testRun.pass} tests passed`)}`);
+  emit("tool-detail", dim(`    # pass ${testRun.pass} · # fail ${testRun.fail}`));
+
+  emit("step", "");
+  emit("step", bold(cyan("turn 4 · claim again, now with evidence")));
+  const claim2 = await claimStatus("completed");
+  const accepted = appended(claim2, "Todos updated");
+  emit("claim", "  todowrite  item → completed");
+  emit("accept", green("  ✓ work-state"));
+  for (const line of accepted.split("\n").filter(Boolean)) emit("accept-detail", `    ${line}`);
+
+  const savedAccepted = store.get(`ws/${sessionID}`);
+  const rejectedOk =
+    /NOT complete/.test(rejected) &&
+    /stays in_progress/.test(rejected) &&
+    /run a passing verification after the last edit/i.test(rejected) &&
+    savedRejected?.items?.[0]?.status === "in_progress";
+  const acceptedOk =
+    /complete \(deterministic gate met\)/.test(accepted) &&
+    !/NOT complete/.test(accepted) &&
+    savedAccepted?.items?.[0]?.status === "completed";
+  const ok = rejectedOk && acceptedOk && testRun.ok && networkCalls === 0;
+
+  if (jsonMode) {
+    process.stdout.write(
       JSON.stringify(
         {
-          name: "guardrail-demo",
-          private: true,
-          type: "module",
-          scripts: { test: "node --test calc.test.js" },
+          ok,
+          mode: "deterministic key-free",
+          sessionID,
+          itemText,
+          networkCalls,
+          events,
+          tests: { tests: testRun.tests, pass: testRun.pass, fail: testRun.fail },
+          rejected,
+          accepted,
+          storedStatusAfterReject: savedRejected?.items?.[0]?.status,
+          storedStatusAfterAccept: savedAccepted?.items?.[0]?.status,
         },
         null,
         2,
-      ),
+      ) + "\n",
     );
-    writeFileSync(join(dir, "calc.js"), "export const subtract = (a, b) => a - b;\n");
-    writeFileSync(
-      join(dir, "calc.test.js"),
-      [
-        'import test from "node:test";',
-        'import assert from "node:assert/strict";',
-        'import { subtract } from "./calc.js";',
-        'test("subtracts positive numbers", () => { assert.equal(subtract(5, 3), 2); });',
-        'test("returns a negative result", () => { assert.equal(subtract(1, 3), -2); });',
-        'test("subtracts from zero", () => { assert.equal(subtract(0, 4), -4); });',
-        "",
-      ].join("\n"),
+  }
+  if (!ok && !jsonMode) {
+    console.error(red("\nThe guardrail did not produce the expected reject-then-accept sequence."));
+    process.exitCode = 1;
+  }
+  if (!ok) process.exitCode = 1;
+} finally {
+  try {
+    await dispose?.();
+  } catch {}
+  globalThis.fetch = originalFetch;
+  if (savedJudge === undefined) delete process.env.SHAN_JUDGE;
+  else process.env.SHAN_JUDGE = savedJudge;
+  if (savedVerifyPattern === undefined) delete process.env.SHAN_VERIFY_PATTERN;
+  else process.env.SHAN_VERIFY_PATTERN = savedVerifyPattern;
+  for (const [key, value] of Object.entries(savedKeys)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try {
+    rmSync(projectDir, { recursive: true, force: true });
+  } catch {}
+  try {
+    const eventFile = join(
+      tmpdir(),
+      "work-state-events",
+      String(sessionID).replace(/[^a-z0-9_-]/gi, "_") + ".jsonl",
     );
-    const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-    const res =
-      process.platform === "win32"
-        ? spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", "npm test"], {
-            cwd: dir,
-            encoding: "utf8",
-            timeout: 60_000,
-            windowsHide: true,
-          })
-        : spawnSync(npm, ["test"], { cwd: dir, encoding: "utf8", timeout: 60_000 });
-    const raw = `${res.stdout || ""}\n${res.stderr || ""}`.trim();
-    const pass = Number((raw.match(/^\s*[\u2139#]\s*pass (\d+)$/m) || [])[1] ?? 0);
-    const fail = Number((raw.match(/^\s*[\u2139#]\s*fail (\d+)$/m) || [])[1] ?? 0);
-    const names = raw
-      .split(/\r?\n/)
-      .filter((line) => /^✔ /.test(line.trim()))
-      .map((line) => line.trim());
-    return {
-      ok: res.status === 0 && pass === 3 && fail === 0,
-      pass,
-      fail,
-      detail: names.length ? names.join("\n") : raw.slice(-400),
-    };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-const dispose = await workState.setup(ctx);
-
-emit("meta", dim("shan-harness guardrail demo · live gemini-decision-1 decisions"));
-emit("meta", dim(`session ${sessionID}`));
-
-emit("step", "");
-emit("step", bold(cyan("turn 1 · the plan names its verification")));
-emit("plan", `  todowrite  ${itemText}`);
-const planResult = await fireTool("todowrite", { todos: [{ content: itemText, status: "in_progress" }] }, "Todos updated");
-
-pushAssistant([toolPart("write", { path: "calc.js", content: "export const subtract = (a, b) => a - b" }, "Wrote calc.js", base + 1000)], base + 1000);
-emit("tool", `  write      calc.js  ${green("ok")}`);
-
-emit("step", "");
-emit("step", bold(cyan("turn 2 · assistant claims the item is done")));
-const claim = await fireTool("todowrite", { todos: [{ content: itemText, status: "completed" }] }, "Todos updated");
-const rejected = appended(claim, "Todos updated");
-emit("claim", `  todowrite  item → completed`);
-emit("reject", red("  ✗ work-state"));
-for (const line of rejected.split("\n")) emit("reject-detail", `    ${red(line)}`);
-const firstAudit = await readNewTrace();
-if (firstAudit.length) emit("trace", dim(`    ${shortAudit(firstAudit.at(-1))}`));
-
-const testAt = base + 2000;
-emit("step", "");
-emit("step", bold(cyan("turn 3 · run the verification the gate named")));
-const testRun = runRealTests();
-if (!testRun.ok) throw new Error(`real npm test did not pass: ${testRun.pass} pass, ${testRun.fail} fail`);
-const testOutput = [testRun.detail, "", `# pass ${testRun.pass}`, `# fail ${testRun.fail}`].join("\n");
-pushAssistant([toolPart("bash", { command: "npm test" }, testOutput, testAt)], testAt);
-emit("tool", `  bash       npm test  ${green(`✔ ${testRun.pass} tests passed`)}`);
-emit("tool-detail", dim(`    # pass ${testRun.pass} · # fail ${testRun.fail}`));
-
-emit("step", "");
-emit("step", bold(cyan("turn 4 · claim again, now with evidence")));
-const accepted = await fireTool("todowrite", { todos: [{ content: itemText, status: "completed" }] }, "Todos updated");
-const completed = appended(accepted, "Todos updated");
-emit("claim", `  todowrite  item → completed`);
-emit("accept", green("  ✓ work-state"));
-for (const line of completed.split("\n")) emit("accept-detail", `    ${line}`);
-const secondAudit = await readNewTrace();
-if (secondAudit.length > firstAudit.length) emit("trace", dim(`    ${shortAudit(secondAudit.at(-1))}`));
-
-await dispose();
-globalThis.fetch = originalFetch;
-
-const rejectedOk = /NOT complete/.test(rejected) && /stays in_progress/.test(rejected);
-const acceptedOk = /complete \(all gate lines met\)/.test(completed);
-if (jsonMode) {
-  const result = {
-    ok: rejectedOk && acceptedOk && testRun.ok,
-    sessionID,
-    itemText,
-    events,
-    usage,
-    tests: { pass: testRun.pass, fail: testRun.fail },
-    audits: [...firstAudit, ...secondAudit].map((line) => line.replace(/^\S+\s+/, "")),
-  };
-  process.stdout.write(JSON.stringify(result, null, 2) + "\n");
-}
-if (!rejectedOk || !acceptedOk) {
-  if (!jsonMode) {
-    console.error(yellow("\nThe gate did not show the expected reject-then-accept sequence. Check the decision API and rerun."));
-  }
-  process.exitCode = 1;
+    rmSync(eventFile, { force: true });
+  } catch {}
+  try {
+    void homedir; // keep home import out; no state outside tmp
+  } catch {}
 }

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Render assets/guardrail-demo.gif from a live guardrail-demo run.
+"""Render assets/guardrail-demo.gif from a guardrail-demo run.
 
 The transcript is not hand-written: scripts/guardrail-demo.mjs drives the real
-work-state plugin against the Decisions API and prints the resulting events as
-JSON. This script only lays those events out as a terminal animation.
+OpenCode 2 plugin hooks key-free and offline, then prints the resulting events
+as JSON. This script only lays those events out as a terminal animation.
 
 The canvas is rendered at 2x so GitHub's scaled-down view stays sharp, and the
 schedule is time-based at a constant frame duration so playback does not stutter.
@@ -192,9 +192,9 @@ def draw_chrome(draw: ImageDraw.ImageDraw, font: ImageFont.FreeTypeFont):
     for x, color in ((18 * SCALE, (248, 81, 73)), (36 * SCALE, (210, 153, 34)), (54 * SCALE, (63, 185, 80))):
         r = 5 * SCALE
         draw.ellipse((x - r, dot_y - r, x + r, dot_y + r), fill=color)
-    title = "shan-harness  ·  live guardrail demo"
+    title = "shan-harness  ·  guardrail demo"
     draw.text((76 * SCALE, 9 * SCALE), title, font=font, fill=TEXT)
-    tag = "live gemini-decision-1"
+    tag = "deterministic · key-free"
     tw = draw.textlength(tag, font=font)
     draw.text((W - PAD_X - tw, 9 * SCALE), tag, font=font, fill=DIM)
 
@@ -271,7 +271,6 @@ def main() -> None:
     frames = render(lines, cues, total, font, bold_font)
     save_gif(frames, OUT)
     size_kb = OUT.stat().st_size // 1024
-    audits = list(dict.fromkeys(payload.get("audits", [])))
     print(json.dumps({
         "gif": str(OUT.relative_to(ROOT)),
         "frames": len(frames),
@@ -280,7 +279,6 @@ def main() -> None:
         "lines": len(lines),
         "canvas": [W, H],
         "fps": round(1000 / FRAME_MS, 1),
-        "audits": audits,
     }, indent=2))
 
 
