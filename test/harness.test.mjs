@@ -8,11 +8,11 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
-const WS_PATH = join(REPO_ROOT, "opencode", "plugins", "work-state.js");
-const FT_PATH = join(REPO_ROOT, "opencode", "plugins", "follow-through.js");
-const SR_PATH = join(REPO_ROOT, "opencode", "plugins", "skill-router", "index.js");
-const TC_PATH = join(REPO_ROOT, "opencode", "plugins", "temporal-context.js");
 const SKILLS_PKG = join(REPO_ROOT, "packages", "shan-harness-skills");
+const WS_PATH = join(REPO_ROOT, "opencode", "plugins", "work-state.js");
+const FT_PATH = join(SKILLS_PKG, "opencode", "plugins", "follow-through.js");
+const SR_PATH = join(SKILLS_PKG, "opencode", "plugins", "skill-router", "index.js");
+const TC_PATH = join(SKILLS_PKG, "opencode", "plugins", "temporal-context.js");
 const AGY_DIR = join(SKILLS_PKG, "agy-plugin");
 const HOOKS_DIR = join(AGY_DIR, "hooks");
 const CLI_PATH = join(SKILLS_PKG, "bin", "shan-harness.mjs");

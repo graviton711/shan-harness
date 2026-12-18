@@ -34,7 +34,7 @@ Recognised verification commands include `npm`/`pnpm`/`yarn`/`bun` `test`, `buil
 
 ### Optional judge (advisory)
 
-If `GEMINI_DECISION_API_KEY` (or `GEMINI_API_KEY` / `GOOGLE_API_KEY`, or `~/.config/opencode/.secrets/gemini-decision-key`) is set, the plugin also sends a clipped evidence digest to the Gemini Decisions API to grade semantic gate lines: the item's stated position, generic outcome checks, and `gate:` checklists authored in skills. Those verdicts are shown as notes and check states, but **only the deterministic ledger checks above can block a completion claim**. Sentinel `SHAN_JUDGE=off` disables the judge completely; with no key it is already off. Nothing is sent to Google unless a key is present.
+If `GEMINI_DECISION_API_KEY` (or `GEMINI_API_KEY` / `GOOGLE_API_KEY`, or `~/.config/opencode/.secrets/gemini-decision-key`) is set, the plugin also sends a clipped evidence digest to the Gemini Decisions API to grade semantic gate lines: the item's stated position, generic outcome checks, and `gate:` checklists authored in skills. Those verdicts are shown as notes and check states, but **only deterministic checks can block a completion claim** (the ledger check, the `[skills: ...]` annotation, and bound-skill loads). Sentinel `SHAN_JUDGE=off` disables the judge completely; with no key it is already off. Nothing is sent to Google unless a key is present.
 
 ## How it works
 
@@ -77,8 +77,7 @@ npm run eval              # runs the 8-scenario ledger matrix through the real p
 | Path | What it is |
 |---|---|
 | `opencode/plugins/index.js` | Native OpenCode 2 package entry (`exports["."]`) |
-| `opencode/plugins/work-state.js` | The deterministic ledger gate and optional judge |
-| `opencode/plugins/follow-through.js`, `temporal-context.js`, `skill-router/` | Other guardrail plugins (not loaded by the native entry; used by the opt-in bundle) |
+| `opencode/plugins/work-state.js` | The deterministic ledger gate and optional advisory judge |
 | `packages/shan-harness-skills/` | Opt-in skills bundle, installer, AGENTS.md, Antigravity plugin, `CREDITS.md` |
 | `scripts/guardrail-demo.mjs` | Key-free demo of reject → verify → accept |
 | `scripts/evaluate.mjs` | Reproducible ledger scenario evaluation |

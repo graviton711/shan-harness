@@ -24,9 +24,11 @@ const DEFAULT_AGY_PLUGINS_DIR = join(homedir(), ".gemini", "config", "plugins");
 const OPENCODE_DIRS = ["plugins", "agents", "commands"];
 const SHARED_SKILLS = join(AGY_BUNDLE, "skills");
 
-// The guardrail plugins are owned by the root shan-harness package (installed
-// as a dependency), not duplicated here. Resolve them from the package when
-// installed, falling back to the sibling repo checkout for local runs.
+// work-state.js is owned by the root shan-harness package (installed as a
+// dependency), not duplicated here. The three legacy OpenCode plugin files
+// (follow-through, temporal-context, skill-router) live in this bundle under
+// opencode/plugins. Resolve the root package when installed, falling back to
+// the sibling repo checkout for local runs.
 function resolvePluginsDir() {
   const candidates = [];
   try {
@@ -40,7 +42,8 @@ function resolvePluginsDir() {
   }
   throw new Error("Could not locate shan-harness plugin files; install shan-harness or run from the repo.");
 }
-const PLUGINS_DIR = resolvePluginsDir();
+const ROOT_PLUGINS_DIR = resolvePluginsDir();
+const BUNDLE_PLUGINS_DIR = join(OPENCODE_BUNDLE, "plugins");
 
 // The package entry (plugins/index.js) is loaded by OpenCode as the
 // shan-harness package, not as a local auto-discovered plugin file; copying
@@ -49,6 +52,10 @@ function pluginFiles(dir) {
   return listFiles(dir)
     .map((file) => ({ file, rel: relative(dir, file).replace(/\\/g, "/") }))
     .filter((entry) => entry.rel !== "index.js");
+}
+
+function allPluginFiles() {
+  return [...pluginFiles(ROOT_PLUGINS_DIR), ...pluginFiles(BUNDLE_PLUGINS_DIR)];
 }
 const MANIFEST_NAME = ".harness-manifest.json";
 const RESTORE_DIRS = new Set(["plugins", "agents", "commands", "skills"]);
@@ -160,7 +167,7 @@ function bundleFiles() {
   if (existsSync(agents)) add("AGENTS.md", agents);
   for (const sub of OPENCODE_DIRS) {
     if (sub === "plugins") {
-      for (const { file, rel } of pluginFiles(PLUGINS_DIR)) add(`plugins/${rel}`, file);
+      for (const { file, rel } of allPluginFiles()) add(`plugins/${rel}`, file);
       continue;
     }
     const root = join(OPENCODE_BUNDLE, sub);
@@ -436,12 +443,13 @@ function installOpenCode(opts) {
 
   const subs = pluginsOnly ? ["plugins"] : OPENCODE_DIRS;
   for (const sub of subs) {
-    const srcSub = sub === "plugins" ? PLUGINS_DIR : join(OPENCODE_BUNDLE, sub);
-    if (!existsSync(srcSub)) continue;
     const entries =
       sub === "plugins"
-        ? pluginFiles(srcSub)
-        : listFiles(srcSub).map((file) => ({ file, rel: relative(srcSub, file).replace(/\\/g, "/") }));
+        ? allPluginFiles()
+        : listFiles(join(OPENCODE_BUNDLE, sub)).map((file) => ({
+            file,
+            rel: relative(join(OPENCODE_BUNDLE, sub), file).replace(/\\/g, "/"),
+          }));
     for (const { file, rel: inner } of entries) {
       syncManaged(file, join(targetDir, sub, inner), `${sub}/${inner}`);
     }
@@ -725,7 +733,7 @@ function cmdDoctor() {
 
   // 1. JS syntax checks in repo & installed plugins
   const jsFiles = [
-    ...listFiles(PLUGINS_DIR).filter((f) => /\.(m?js)$/.test(f)),
+    ...allPluginFiles().map((entry) => entry.file),
     ...listFiles(join(AGY_BUNDLE, "hooks")).filter((f) => /\.(m?js)$/.test(f)),
   ];
   for (const f of jsFiles) {

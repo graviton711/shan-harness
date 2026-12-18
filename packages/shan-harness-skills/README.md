@@ -25,7 +25,7 @@ npx --yes shan-harness-skills@2 uninstall --target opencode
 npx --yes shan-harness-skills@2 doctor
 ```
 
-Options: `--dest <opencode-dir>`, `--project <dir>`, `--no-backup`, `--skip-mcp`, `--dry-run`, `--plugins-only`. `--plugins-only` installs the four local OpenCode plugins (`work-state.js`, `follow-through.js`, `temporal-context.js`, `skill-router/index.js`) and leaves `AGENTS.md`, `skills/`, `commands/`, `agents/`, and `opencode.json` untouched. The installer depends on the `shan-harness` package for the plugin files and does not copy the native `plugins/index.js` entry into the auto-discovered plugins directory (it is loaded through the package export instead).
+Options: `--dest <opencode-dir>`, `--project <dir>`, `--no-backup`, `--skip-mcp`, `--dry-run`, `--plugins-only`. `--plugins-only` installs the four local OpenCode plugins (`work-state.js` from the `shan-harness` dependency plus `follow-through.js`, `temporal-context.js`, `skill-router/index.js` from this bundle) and leaves `AGENTS.md`, `skills/`, `commands/`, `agents/`, and `opencode.json` untouched. The installer depends on the `shan-harness` package for `work-state.js` and does not copy the native `plugins/index.js` entry into the auto-discovered plugins directory (it is loaded through the package export instead).
 
 The installer keeps a manifest (`.harness-manifest.json`) and backs up replaced files under `.harness-backup/`; `uninstall` restores unmodified managed files, preserves user-modified ones, and removes empty backup directories. Secrets under `.secrets/` and unmanaged files are never deleted.
 
@@ -34,6 +34,7 @@ The installer keeps a manifest (`.harness-manifest.json`) and backs up replaced 
 | Path | Contents |
 |---|---|
 | `bin/shan-harness.mjs` | Installer CLI for OpenCode and Antigravity |
+| `opencode/plugins/` | Legacy `follow-through.js`, `temporal-context.js`, and `skill-router/index.js` guardrail plugins (`work-state.js` is installed from the `shan-harness` dependency) |
 | `agy-plugin/skills/` | 107 skills; 5 declare `gate:` checklists used by the work-state plugin, 8 ship their own license files |
 | `agy-plugin/hooks/`, `hooks.json`, `plugin.json` | Legacy Antigravity guardrail plugin (Gemini Decisions API judge; still requires a key and is not part of the key-free default OpenCode path) |
 | `agy-plugin/rules/AGENTS.md`, `opencode/AGENTS.md` | Identical agent rulebooks |
