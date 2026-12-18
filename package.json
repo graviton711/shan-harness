@@ -1,21 +1,16 @@
 {
   "name": "shan-harness",
-  "version": "1.0.3",
-  "description": "Agent harness for OpenCode and Antigravity (agy CLI): 107 agent skills, AGENTS.md, and lifecycle guardrails, with manifest-based install, uninstall, and backup restore.",
+  "version": "2.0.0",
+  "description": "Deterministic OpenCode guardrail: refuses a 'done' claim when the tool ledger shows edits with no passing verification command since the last edit. No API key needed; optional Gemini judge is advisory.",
   "keywords": [
     "opencode",
-    "antigravity",
-    "ai-agents",
-    "agent-skills",
-    "coding-agents",
-    "agents-md",
+    "opencode-plugin",
+    "guardrail",
+    "verification",
     "compaction",
-    "guardrails",
-    "mcp",
-    "harness",
-    "cli",
-    "skills",
-    "llm",
+    "coding-agent",
+    "ai-agents",
+    "agent-harness",
     "developer-tools"
   ],
   "homepage": "https://github.com/graviton711/shan-harness#readme",
@@ -28,24 +23,23 @@
   },
   "license": "MIT",
   "type": "module",
+  "main": "./opencode/plugins/index.js",
+  "exports": {
+    ".": "./opencode/plugins/index.js",
+    "./package.json": "./package.json"
+  },
   "engines": {
     "node": ">=20"
   },
-  "bin": {
-    "shan-harness": "./bin/shan-harness.mjs"
-  },
   "scripts": {
-    "pack-harness": "node ./bin/shan-harness.mjs pack",
-    "install-harness": "node ./bin/shan-harness.mjs install --target both",
-    "doctor": "node ./bin/shan-harness.mjs doctor",
-    "test": "node --test test/harness.test.mjs"
+    "test": "node --test test/harness.test.mjs",
+    "demo": "node scripts/guardrail-demo.mjs",
+    "eval": "node scripts/evaluate.mjs",
+    "eval:live": "node scripts/eval-live.mjs"
   },
   "files": [
-    "bin/",
-    "opencode/",
-    "agy-plugin/",
-    "assets/",
-    "scripts/",
-    "README.md"
+    "opencode/plugins/",
+    "README.md",
+    "LICENSE"
   ]
 }

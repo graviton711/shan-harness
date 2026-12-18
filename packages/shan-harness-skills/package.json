@@ -1,0 +1,42 @@
+{
+  "name": "shan-harness-skills",
+  "version": "2.0.0",
+  "description": "Opt-in skills bundle and legacy installer for shan-harness: 107 curated skills, AGENTS.md, Antigravity plugin, and the manifest-based installer. Not needed for the native OpenCode guardrail.",
+  "keywords": [
+    "opencode",
+    "antigravity",
+    "agent-skills",
+    "coding-agents",
+    "agent-harness",
+    "installer",
+    "skills"
+  ],
+  "homepage": "https://github.com/graviton711/shan-harness/tree/main/packages/shan-harness-skills#readme",
+  "bugs": {
+    "url": "https://github.com/graviton711/shan-harness/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/graviton711/shan-harness.git",
+    "directory": "packages/shan-harness-skills"
+  },
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "shan-harness-skills": "./bin/shan-harness.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "shan-harness": "2.0.0"
+  },
+  "files": [
+    "bin/",
+    "agy-plugin/",
+    "opencode/",
+    "CREDITS.md",
+    "README.md",
+    "LICENSE"
+  ]
+}

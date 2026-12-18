@@ -12,9 +12,10 @@ const WS_PATH = join(REPO_ROOT, "opencode", "plugins", "work-state.js");
 const FT_PATH = join(REPO_ROOT, "opencode", "plugins", "follow-through.js");
 const SR_PATH = join(REPO_ROOT, "opencode", "plugins", "skill-router", "index.js");
 const TC_PATH = join(REPO_ROOT, "opencode", "plugins", "temporal-context.js");
-const AGY_DIR = join(REPO_ROOT, "agy-plugin");
+const SKILLS_PKG = join(REPO_ROOT, "packages", "shan-harness-skills");
+const AGY_DIR = join(SKILLS_PKG, "agy-plugin");
 const HOOKS_DIR = join(AGY_DIR, "hooks");
-const CLI_PATH = join(REPO_ROOT, "bin", "shan-harness.mjs");
+const CLI_PATH = join(SKILLS_PKG, "bin", "shan-harness.mjs");
 
 const { default: wsPlugin, __test: ws } = await import(pathToFileURL(WS_PATH).href);
 const { default: ftPlugin, shouldContinue, __test: ft } = await import(pathToFileURL(FT_PATH).href);
@@ -869,7 +870,7 @@ test("visual-ratchet replaces redesign-from-reference with 4 authored gate lines
 });
 
 test("AGENTS.md parity and universal validity-floor vs comparative-ratchet law", () => {
-  const opAgents = readFileSync(join(REPO_ROOT, "opencode", "AGENTS.md"), "utf8");
+  const opAgents = readFileSync(join(SKILLS_PKG, "opencode", "AGENTS.md"), "utf8");
   const agyAgents = readFileSync(join(AGY_DIR, "rules", "AGENTS.md"), "utf8");
   assert.equal(opAgents, agyAgents, "opencode/AGENTS.md and agy-plugin/rules/AGENTS.md must stay identical");
   assert.ok(/validity floor|floor, never/i.test(opAgents), "AGENTS.md must distinguish validity floor from quality objective");
