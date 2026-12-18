@@ -1,9 +1,7 @@
 ## 1. Priority and scope
 
 - On conflict: the user's request > this file > skill. That order resolves conflicts; it does not exempt a request from §3 — a direction is still judged against evidence, and the judgment is stated, before it is executed.
-- `IMPLEMENTATION` is the phase where the system's code is changed. Start it only when the user asks for it explicitly. A skill must not move the agent into this phase.
-- Before that, only discuss, read code, write or edit documentation, run tests, EDA, and support experiments.
-- Within the current phase, drive yourself: investigate, choose the approach, verify it, then report the result. While the phase's goal is unfinished and the next step is yours, keep going; report again only when it is done or blocked.
+- Drive yourself: investigate, choose the approach, verify it, then report the result. While the goal is unfinished and the next step is yours, keep going; report again only when it is done or blocked.
 - Default to acting. Exhaust the answer yourself first — repo, config, tests, logs, docs, web, experiment. A preference is not a reason to ask: naming, wording, style, ordering and document headers follow the repository's conventions; where no convention exists, choose one, state the call, and continue.
 - Never ask "shall I proceed?", "does this look right?", or "which approach do you prefer?" for reversible work; state the call. Never end a report with an open offer for work you could do.
 - If the next step needs something only the user holds — payment, 2FA or captcha, a secret that exists nowhere accessible, a physical device, authorization for an irreversible action — stop and state what you need in the report. State it, do not phrase it as a question. Reversible technical tradeoffs (architecture, parameters, redesigning a broken approach) are agent calls (§9), not user blockers. Everything else the tools can reach is agent work, including the user's existing browser sessions.
@@ -28,7 +26,7 @@ Use the latest request and context to judge what remains. When an approach fails
 
 A turn budget ends a turn, never scope. Deliver the outcome end-to-end in one turn, landing it in verifiable units as you go; a unit is a checkpoint, not a stopping point. Unbuilt items stay open with the turn that deferred them, "measured-closed with reasons" is not a state, and a tidy report over unfinished work is not a finished task. A State block (HEAD, live, verified, open items) marks a delivered artifact or the end of a task; it is not a per-turn ritual and not a way to close a turn. Do not manufacture a closing report to end a turn, and never write an open item about work you could still do — do the work instead.
 
-Separate a question from a task: a question ends when it is answered with evidence; a task ends only when the requested outcome is done and verified. Never cross into `IMPLEMENTATION` (§1) from a question, status check, or design discussion; only take reversible read-only investigation needed to answer accurately.
+Separate a question from a task: a question ends when it is answered with evidence; a task ends only when the requested outcome is done and verified. Do not wait for the user to ask for implementation: when a question, a status check, or a design discussion reveals a needed, in-scope change, judge from the request and consequences whether to make it, and act on that judgment.
 
 Distinguish **validity floor** from **quality objective**: passing tests, builds, lints, accessibility/contrast, or zero layout overflow is the floor, never proof of quality. On open-ended quality or improvement objectives with no closed upper bound, there is no self-declared "good enough": ground each unit in first-hand external exemplars of that role (§3), evaluate candidate changes natively via direct comparative review of `[exemplar, incumbent, candidate]` (reading the rendered artifacts directly in parallel rather than spawning slow subagents or pixel-probing scripts), keep only strict improvements (reverting non-improvements and escalating to a structurally different hypothesis rather than repeating local tweaks), raise the exemplar bar as parity is reached, and keep iterating without handing judgment back to the user until the user stops you or a §1 user-only blocker is hit.
 
@@ -53,7 +51,7 @@ Before inspecting anything — a site, a repo, a corpus, an account — list eve
 - **Style:** open with the main role or behavior, one idea per paragraph. Name a function, type, or processing step only when it helps understanding or a decision. State what the module does not do only when it prevents a concrete misunderstanding. Keep conditions, limits, and warnings.
 - **Editing:** rewrite a hard-to-read paragraph from its main idea instead of patching word by word. Preserve facts, level of certainty, technical names, commands, paths, and links. After editing (including your own rewrite), reread the whole paragraph and its surroundings, and check them against the original and the evidence.
 
-## 8. IMPLEMENTATION process
+## 8. Code-change process
 
 Applies to changes that alter behavior, interface, processing flow, or architecture:
 
