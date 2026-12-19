@@ -15,7 +15,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 const DECISION_URL = "https://generativelanguage.googleapis.com/v1beta/decisions";
-const DECISION_MODEL = "gemini-decision-1";
+const DECISION_MODEL = "gemini-decision-2";
 const SHARED_BACKOFF_FILE = join(tmpdir(), "shan-decision-backoff.json");
 
 function readSharedBackoff() {

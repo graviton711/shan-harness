@@ -17,12 +17,12 @@ function trace(line) {
 
 /*
  * Whether a finished-looking turn really finished is a judgement, not a pattern,
- * so a model decides it. gemini-decision-1 answers typed yes/no questions with a
+ * so a model decides it. gemini-decision-2 answers typed yes/no questions with a
  * calibrated probability and no output tokens (google "Decisions API").
  * Replace the key by editing the file below, or set GEMINI_DECISION_API_KEY.
  */
 const DECISION_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
-const DECISION_MODEL = "gemini-decision-1"
+const DECISION_MODEL = "gemini-decision-2"
 const DECISION_KEY_FILE = join(homedir(), ".config", "opencode", ".secrets", "gemini-decision-key")
 // Tuned against observed stops; see the trace log for the scores behind each call.
 const LEFT_OPEN_MIN = 0.5
