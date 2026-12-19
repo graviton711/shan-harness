@@ -882,6 +882,51 @@ test("work-state decision efficiency: skips redundant recheck when window adds n
   }
 });
 
+test("work-state skips todowrite bootstrap on child subagent sessions (parentID) and treats subagent delegation as a probe", async () => {
+  await withNoNetworkJudge(async () => {
+    const store = new Map();
+    const hooks = { session: {}, tool: [] };
+    let sessionGetCalls = 0;
+    const mockCtx = {
+      storage: { get: async (k) => store.get(k), set: async (k, v) => store.set(k, v) },
+      skill: { list: async () => ({ data: [] }) },
+      session: {
+        hook: async (name, fn) => { hooks.session[name] = fn; return { dispose() {} }; },
+        context: async () => [],
+        get: async () => {
+          sessionGetCalls++;
+          return { parentID: "ses_parent_root" };
+        },
+      },
+      tool: { hook: async (name, fn) => { hooks.tool.push({ name, fn }); return { dispose() {} }; } },
+    };
+    const dispose = await wsPlugin.setup(mockCtx);
+    try {
+      const ctxHook = hooks.session.context;
+      const ev1 = {
+        sessionID: "ses_child_subagent",
+        messages: [
+          { id: "u1", role: "user", content: "Search all call sites of foo()" },
+          { id: "a1", role: "assistant", content: "Searching..." },
+        ],
+      };
+      await ctxHook(ev1);
+      assert.equal(ev1.messages.length, 2, "child subagent session must not receive <work-state> todowrite bootstrap");
+      const ev2 = {
+        sessionID: "ses_child_subagent",
+        messages: [...ev1.messages, { id: "a2", role: "assistant", content: "Done" }],
+      };
+      await ctxHook(ev2);
+      assert.equal(ev2.messages.length, 3);
+      assert.equal(sessionGetCalls, 1, `child session check must be cached per session, got ${sessionGetCalls} calls`);
+      assert.equal(ws.isProbeEvent({ tool: "subagent", input: { agent: "verifier" } }), true, "subagent tool must count as investigative probe");
+      assert.equal(ws.isProbeEvent({ tool: "task", input: { subagent_type: "explore" } }), true, "task tool must count as investigative probe");
+    } finally {
+      await dispose();
+    }
+  });
+});
+
 // ---------------------------------------------------------------------------
 // 2. follow-through.js tests
 // ---------------------------------------------------------------------------
@@ -1877,10 +1922,11 @@ test("guardrail demo --json runs key-free through the root plugin and reports re
   assert.ok(out.events.some((event) => event.kind === "accept"));
 });
 
-test("work-state resolves authored gate lines for root-cause-debugging, pre-mortem, and core engineering skills", async () => {
+test("work-state resolves authored gate lines for root-cause-debugging, pre-mortem, subagent-orchestration, and core engineering skills", async () => {
   const expected = {
     "root-cause-debugging": 3,
     "pre-mortem": 3,
+    "subagent-orchestration": 2,
     testing: 3,
     "test-driven-development": 2,
     "live-verification": 2,
@@ -1909,6 +1955,14 @@ test("work-state resolves authored gate lines for root-cause-debugging, pre-mort
     await ws.resolveItem(mockCtx, item, { loadedSkills: [skillId] });
     const authored = item.checks.filter((c) => c.skill === skillId && !/:load$/.test(c.id));
     assert.equal(authored.length, count, `expected ${count} authored gate lines from ${skillId}, got ${authored.length}`);
+  }
+  for (const agentFile of ["reviewer.md", "verifier.md"]) {
+    const p = join(SKILLS_PKG, "opencode", "agents", agentFile);
+    assert.equal(existsSync(p), true, `opencode/agents/${agentFile} must exist`);
+    const body = readFileSync(p, "utf8");
+    assert.match(body, /^mode:\s*subagent$/m, `${agentFile} must declare mode: subagent`);
+    assert.match(body, /action:\s*edit[\s\S]*?effect:\s*deny/m, `${agentFile} must deny edit permission`);
+    assert.match(body, /action:\s*subagent[\s\S]*?effect:\s*deny/m, `${agentFile} must deny nested subagent spawning`);
   }
 });
 

@@ -180,7 +180,7 @@ const BEHAVIORAL_VERIFY_RE = new RegExp(
   ].join("|"),
   "i",
 );
-const PROBE_TOOL_RE = /^(?:browse|.*browse.*|playwright.*|devtools.*|websearch|webfetch|search_web|execute)$/i;
+const PROBE_TOOL_RE = /^(?:browse|.*browse.*|playwright.*|devtools.*|websearch|webfetch|search_web|execute|subagent|task|invoke_subagent)$/i;
 const RUNTIME_PROBE_TOOL_RE = /^(?:browse|.*browse.*|playwright.*|devtools.*|execute)$/i;
 const CONTRADICTION_RE =
   /\b(?:still\s+(?:broken|fail(?:s|ing)?|buggy|happening|running\s+into|doesn'?t\s+work|not\s+working|the\s+same)|same\s+(?:error|bug|issue|problem)|not\s+fixed|didn'?t\s+fix|hasn'?t\s+fixed|nothing\s+(?:different|changed)|haven'?t\s+(?:found|knew|known)\s+the\s+root\s+cause)\b|(?:vẫn\s+(?:lỗi|bị|như\s+cũ|không\s+chạy)|chưa\s+(?:sửa\s+được|hết\s+lỗi))/iu;
@@ -1749,6 +1749,18 @@ async function audit(ctx, sessionID, state, item, reason) {
 // Hooks
 // ---------------------------------------------------------------------------
 
+async function isChildSession(ctx, sessionID, state) {
+  if (typeof state?.isChild === "boolean") return state.isChild;
+  if (!sessionID || typeof ctx?.session?.get !== "function") return false;
+  try {
+    const session = await ctx.session.get({ sessionID });
+    state.isChild = Boolean(session?.parentID);
+    return state.isChild;
+  } catch {
+    return false;
+  }
+}
+
 export default {
   id: SOURCE,
   async setup(ctx) {
@@ -1762,6 +1774,7 @@ export default {
           if (!Array.isArray(event?.messages)) return;
           const sessionID = event.sessionID;
           const state = await load(ctx, sessionID);
+          if (await isChildSession(ctx, sessionID, state)) return;
           let lastUserIdx = -1;
           let lastUser = null;
           let text = "";
@@ -1881,6 +1894,7 @@ export default {
           const isExecute = /^execute$/i.test(tool);
           const sessionID = event.sessionID;
           const state = await load(ctx, sessionID);
+          if (await isChildSession(ctx, sessionID, state)) return;
           recordEvent(sessionID, state, tool, event.input, event);
           if (markLoaded(state, /^skill$/i.test(tool) ? String(event.input?.id ?? event.input?.name ?? "") : "")) {
             await save(ctx, sessionID, state);

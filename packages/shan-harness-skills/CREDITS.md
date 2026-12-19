@@ -1,6 +1,6 @@
 # Credits and provenance ? shan-harness-skills
 
-`shan-harness-skills` is the opt-in companion bundle to the `shan-harness` OpenCode guardrail. It contains the 109-skill catalogue, the legacy Antigravity bundle, `AGENTS.md`, and the installer. The guardrail plugins themselves live in the root `shan-harness` package; this bundle installs them alongside the skills.
+`shan-harness-skills` is the opt-in companion bundle to the `shan-harness` OpenCode guardrail. It contains the 110-skill catalogue, the legacy Antigravity bundle, `AGENTS.md`, and the installer. The guardrail plugins themselves live in the root `shan-harness` package; this bundle installs them alongside the skills.
 
 The bundle's own glue (installer, hooks, scripts, and text authored for this repository) is MIT licensed under the root `LICENSE`. **The skills are a curated collection:** many were written by other people and carry their own author and license metadata. Each skill keeps its original files, and any `LICENSE`, `COPYING`, or `NOTICE` file inside a skill directory is preserved verbatim.
 
@@ -126,6 +126,7 @@ Declared in the skill's YAML frontmatter (top-level `author` or `metadata.author
 | `seo-content` | not declared | not declared |  |
 | `site-audit` | not declared | not declared |  |
 | `spec-driven-development` | not declared | not declared | yes |
+| `subagent-orchestration` | shan-harness (local) | MIT | yes |
 | `test-driven-development` | not declared | not declared | yes |
 | `testing` | not declared | not declared | yes |
 | `threejs-atmosphere-aerial-perspective` | not declared | not declared |  |

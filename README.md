@@ -56,9 +56,9 @@ The gate lines come from the item's own `[skills: id]` annotation (bindings and 
 - A non-zero bash exit is read from the tool's error status and from common `Exit code N` / failing-test markers in the output. A custom command that exits non-zero without any marker could be misread as passing; configure `SHAN_VERIFY_PATTERN` around commands whose output has an unambiguous status.
 - Only supports OpenCode 2 (tested against v2.6.4 API shape). It does not touch Claude Code, Codex, or Cursor.
 
-## Optional: 109-skill bundle
+## Optional: 110-skill bundle
 
-The former all-in-one installer, `AGENTS.md`, the `follow-through`/`temporal-context`/`skill-router` plugins, and 109 skills (software, debugging/pre-mortem, brand, Blender, Three.js) are a separate opt-in package in [`packages/shan-harness-skills`](packages/shan-harness-skills/README.md). Those skills are largely curated third-party work — see [`packages/shan-harness-skills/CREDITS.md`](packages/shan-harness-skills/CREDITS.md) for provenance and licenses. They are not required for the guardrail and are not installed by `opencode plugin add shan-harness`.
+The former all-in-one installer, `AGENTS.md`, the `follow-through`/`temporal-context`/`skill-router` plugins, OpenCode subagent profiles (`reviewer`, `verifier`), and 110 skills (software, debugging/pre-mortem/subagent orchestration, brand, Blender, Three.js) are a separate opt-in package in [`packages/shan-harness-skills`](packages/shan-harness-skills/README.md). Those skills are largely curated third-party work — see [`packages/shan-harness-skills/CREDITS.md`](packages/shan-harness-skills/CREDITS.md) for provenance and licenses. They are not required for the guardrail and are not installed by `opencode plugin add shan-harness`.
 
 ```bash
 npx --yes shan-harness-skills@2 install --target opencode

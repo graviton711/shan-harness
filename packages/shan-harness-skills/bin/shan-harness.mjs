@@ -585,7 +585,7 @@ function installAgy(opts) {
       if (inst.status !== 0) {
         const errOut = `${inst.stdout || ""}\n${inst.stderr || ""}`;
         const installedDst = join(DEFAULT_AGY_PLUGINS_DIR, "shan-harness");
-        if (/being used by another process|EBUSY/i.test(errOut) && existsSync(installedDst)) {
+        if (/being used by another process|EBUSY|Access is denied|EPERM/i.test(errOut) && existsSync(installedDst)) {
           // Windows holds a directory watcher lock while agy is running; sync files in-place.
           let written = 0;
           const expected = new Set();

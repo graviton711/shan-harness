@@ -2,7 +2,8 @@
 
 The opt-in companion bundle for [`shan-harness`](../../README.md). It carries what was split out of the native OpenCode plugin package in v2:
 
-- 109 curated agent skills (`agy-plugin/skills/`, with their original assets and license files),
+- 110 curated agent skills (`agy-plugin/skills/`, with their original assets and license files),
+- 2 lean OpenCode V2 subagent profiles (`opencode/agents/{reviewer,verifier}.md`),
 - the legacy `AGENTS.md`, OpenCode commands, and OpenCode config template,
 - the Antigravity plugin hooks and rules (`agy-plugin/`),
 - the manifest-based installer, backup/restore, uninstall, and `doctor` commands (`bin/shan-harness.mjs`).
@@ -35,7 +36,8 @@ The installer keeps a manifest (`.harness-manifest.json`) and backs up replaced 
 |---|---|
 | `bin/shan-harness.mjs` | Installer CLI for OpenCode and Antigravity |
 | `opencode/plugins/` | Legacy `follow-through.js`, `temporal-context.js`, and `skill-router/index.js` guardrail plugins (`work-state.js` is installed from the `shan-harness` dependency) |
-| `agy-plugin/skills/` | 109 skills; 14 declare `gate:` checklists used by the work-state plugin, 8 ship their own license files |
+| `agy-plugin/skills/` | 110 skills; 15 declare `gate:` checklists used by the work-state plugin, 8 ship their own license files |
+| `opencode/agents/` | Lean OpenCode V2 subagent profiles (`reviewer.md`, `verifier.md`, read-only on source, non-nesting) |
 | `agy-plugin/hooks/`, `hooks.json`, `plugin.json` | Legacy Antigravity guardrail plugin (Gemini Decisions API judge; still requires a key and is not part of the key-free default OpenCode path) |
 | `agy-plugin/rules/AGENTS.md`, `opencode/AGENTS.md` | Identical agent rulebooks |
 | `opencode/commands/impeccable.md`, `opencode/opencode.template.json` | OpenCode command and config template |
