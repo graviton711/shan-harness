@@ -113,7 +113,8 @@ const EDIT_TOOL_RE =
 const SHELL_TOOL_RE =
   /^(?:functions\.)?(?:bash|shell|sh|zsh|powershell|pwsh|run_command|terminal|exec|run_terminal_cmd)$/i;
 const IGNORED_EDIT_EXT_RE =
-  /\.(?:md|mdx|mdx?|txt|rst|png|jpe?g|gif|webp|svg|ico|bmp|tiff?|avif)$/i;
+  /\.(?:md|mdx|mdx?|txt|rst|log|png|jpe?g|gif|webp|svg|ico|bmp|tiff?|avif)$/i;
+const IGNORED_TEMP_DIR_RE = /(?:^|\/)(?:\.temp|tmp|temp)\//i;
 const IGNORED_LOCK_BASENAMES = new Set([
   "package-lock.json",
   "npm-shrinkwrap.json",
@@ -160,7 +161,7 @@ const DEFAULT_VERIFY_RE = new RegExp(
   ].join("|"),
   "i",
 );
-const REDIRECT_RE = /(?:^|[^<>&])>>?\s*(?![&])(?:"([^"]+)"|'([^']+)'|([^\s"'|;&]+))/g;
+const REDIRECT_RE = /(?:^|[^<>&=-])>>?\s*(?![&])(?:"([^"]+)"|'([^']+)'|([^\s"'|;&]+))/g;
 const ROUTINE_VERIFY_CMD_RE =
   /\b(?:npm|pnpm|yarn|bun)\b|\b(?:npx|node|python3?|py|deno|cargo|go|mvn|gradle|dotnet|swift|make|just|uv)\b|\b(?:pytest|vitest|jest|mocha|tsc|eslint|prettier|ruff)\b/i;
 const BEHAVIORAL_VERIFY_RE = new RegExp(
@@ -255,6 +256,7 @@ function ignoredEditPath(path) {
   const raw = String(path ?? "").trim().replace(/^["']|["']$/g, "");
   if (!raw) return true;
   const normalized = raw.replace(/\\/g, "/");
+  if (IGNORED_TEMP_DIR_RE.test(normalized)) return true;
   const base = normalized.split("/").pop().toLowerCase();
   if (IGNORED_TARGETS.has(base) || IGNORED_TARGETS.has(raw.toLowerCase())) return true;
   if (IGNORED_LOCK_BASENAMES.has(base)) return true;
@@ -1942,6 +1944,7 @@ export default {
           if (
             judgeEnabled() &&
             !state.auditing &&
+            !item.checks.some((check) => isBlockingCheck(check) && check.state !== "met") &&
             Date.now() - (item.auditedAt ?? 0) >= (item.auditGap ?? AUDIT_MIN_MS) &&
             state.events.filter((entry) => entry.t >= (item.auditedAt ?? item.startedAt ?? 0)).length >= AUDIT_EVENTS
           ) {

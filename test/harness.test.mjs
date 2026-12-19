@@ -470,8 +470,11 @@ test("work-state deterministic key-free gate ignores docs/images/lockfiles and c
       await recordToolCall(docsHarness, "write", { filePath: "README.md", content: "# docs" });
       await recordToolCall(docsHarness, "write", { filePath: "assets/diagram.png", content: "binary" });
       await recordToolCall(docsHarness, "write", { filePath: "package-lock.json", content: "{}" });
+      await recordToolCall(docsHarness, "shell", { command: "node probe.mjs *> probe.log" }, { out: "ok" });
+      await recordToolCall(docsHarness, "shell", { command: "node -e 'console.log([1,2].map(x=>x+1))'" }, { out: "[ 2, 3 ]" });
+      await recordToolCall(docsHarness, "write", { filePath: ".temp/scratch-probe.mjs", content: "console.log(1)" });
       const accepted = await writeTodos(docsHarness.todoAfter, docsHarness.sessionID, [{ content: text, status: "completed" }]);
-      assert.ok(!/NOT complete/.test(accepted.result.content), `docs/images/lockfiles need no verification, got: ${accepted.result.content}`);
+      assert.ok(!/NOT complete/.test(accepted.result.content), `docs/images/lockfiles/logs/temp need no verification, got: ${accepted.result.content}`);
     } finally {
       await docsHarness.dispose();
     }
