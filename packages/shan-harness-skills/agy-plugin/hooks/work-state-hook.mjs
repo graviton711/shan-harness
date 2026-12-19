@@ -98,13 +98,21 @@ function extractStepsFromTranscript(entries) {
 
 function extractLoadedSkills(entries) {
   const skills = new Set();
+  const root = String(process.env.PLUGIN_ROOT || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
   for (const entry of currentTurnSlice(entries)) {
     const calls = entry?.toolCalls || entry?.tool_calls || (entry?.toolCall ? [entry.toolCall] : []);
     for (const tc of Array.isArray(calls) ? calls : []) {
       if (tc?.name !== "read_file") continue;
       const raw = String(tc?.args?.Path || tc?.args?.path || "").trim();
-      const p = raw.replace(/^["']|["']$/g, "").replace(/\\\\/g, "\\");
-      const m = p.match(/[\\/]skills[\\/]([^\\/]+)[\\/]SKILL\.md$/i);
+      const p = raw.replace(/^["']|["']$/g, "").replace(/\\\\/g, "/").replace(/\\/g, "/");
+      const low = p.toLowerCase();
+      // Only treat reads under the installed plugin/skills directory as skill
+      // loads; reading SKILL.md inside a project repo being edited is not loading it.
+      const isInstalledSkill =
+        (root && low.startsWith(root + "/skills/")) ||
+        /\/(?:\.gemini\/(?:config\/plugins|antigravity-cli\/builtin)|\.config\/opencode)\/[^]*skills\/[^/]+\/skill\.md$/i.test(low);
+      if (!isInstalledSkill) continue;
+      const m = p.match(/\/skills\/([^/]+)\/SKILL\.md$/i);
       if (m && m[1]) skills.add(m[1]);
     }
   }

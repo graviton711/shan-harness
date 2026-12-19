@@ -1,6 +1,6 @@
 # Credits and provenance ? shan-harness-skills
 
-`shan-harness-skills` is the opt-in companion bundle to the `shan-harness` OpenCode guardrail. It contains the 107-skill catalogue, the legacy Antigravity bundle, `AGENTS.md`, and the installer. The guardrail plugins themselves live in the root `shan-harness` package; this bundle installs them alongside the skills.
+`shan-harness-skills` is the opt-in companion bundle to the `shan-harness` OpenCode guardrail. It contains the 109-skill catalogue, the legacy Antigravity bundle, `AGENTS.md`, and the installer. The guardrail plugins themselves live in the root `shan-harness` package; this bundle installs them alongside the skills.
 
 The bundle's own glue (installer, hooks, scripts, and text authored for this repository) is MIT licensed under the root `LICENSE`. **The skills are a curated collection:** many were written by other people and carry their own author and license metadata. Each skill keeps its original files, and any `LICENSE`, `COPYING`, or `NOTICE` file inside a skill directory is preserved verbatim.
 
@@ -68,7 +68,7 @@ Declared in the skill's YAML frontmatter (top-level `author` or `metadata.author
 | `business-model` | not declared | not declared |  |
 | `camera-cinematography` | https://github.com/arjun988 (metadata.author) | MIT |  |
 | `charter-exploration` | not declared | not declared |  |
-| `code-review-and-quality` | not declared | not declared |  |
+| `code-review-and-quality` | not declared | not declared | yes |
 | `code-simplification` | not declared | not declared |  |
 | `competitive-battlecard` | not declared | not declared |  |
 | `contact-sheet` | not declared | not declared | yes |
@@ -77,10 +77,10 @@ Declared in the skill's YAML frontmatter (top-level `author` or `metadata.author
 | `direct-response-copy` | not declared | not declared |  |
 | `doc-cleanup` | not declared | not declared |  |
 | `docs-writing` | not declared | Apache-2.0 | yes |
-| `doubt-driven-development` | not declared | not declared |  |
+| `doubt-driven-development` | not declared | not declared | yes |
 | `dream-loop` | not declared | MIT |  |
 | `emil-design-eng` | not declared | not declared |  |
-| `empirical-limits` | not declared | MIT |  |
+| `empirical-limits` | not declared | MIT | yes |
 | `evaluating-startup-ideas` | not declared | not declared |  |
 | `explore-software` | not declared | not declared |  |
 | `first-screen-check` | not declared | not declared |  |
@@ -96,7 +96,7 @@ Declared in the skill's YAML frontmatter (top-level `author` or `metadata.author
 | `incremental-implementation` | not declared | not declared |  |
 | `landing-page` | not declared | not declared |  |
 | `lighting` | https://github.com/arjun988 (metadata.author) | MIT |  |
-| `live-verification` | not declared | MIT |  |
+| `live-verification` | not declared | MIT | yes |
 | `llm-application-dev-embedding-strategies` | not declared | not declared |  |
 | `llm-application-dev-hybrid-search-implementation` | not declared | not declared |  |
 | `llm-application-dev-langchain-architecture` | not declared | not declared |  |
@@ -118,14 +118,16 @@ Declared in the skill's YAML frontmatter (top-level `author` or `metadata.author
 | `planning-and-task-breakdown` | not declared | not declared |  |
 | `png2svg` | iannuttall (metadata.author) | MIT | yes |
 | `positioning-angles` | not declared | not declared |  |
+| `pre-mortem` | shan-harness (local) | MIT | yes |
 | `pricing-strategy` | not declared | not declared |  |
 | `rendering` | https://github.com/arjun988 (metadata.author) | MIT |  |
+| `root-cause-debugging` | shan-harness (local) | MIT | yes |
 | `self-goal` | not declared | MIT |  |
 | `seo-content` | not declared | not declared |  |
 | `site-audit` | not declared | not declared |  |
-| `spec-driven-development` | not declared | not declared |  |
-| `test-driven-development` | not declared | not declared |  |
-| `testing` | not declared | not declared |  |
+| `spec-driven-development` | not declared | not declared | yes |
+| `test-driven-development` | not declared | not declared | yes |
+| `testing` | not declared | not declared | yes |
 | `threejs-atmosphere-aerial-perspective` | not declared | not declared |  |
 | `threejs-bloom` | not declared | not declared |  |
 | `threejs-camera-direction` | not declared | not declared |  |

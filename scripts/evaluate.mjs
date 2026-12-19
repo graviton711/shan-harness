@@ -51,7 +51,10 @@ function blockingChecksOf(item) {
     .filter(
       (check) =>
         check.state !== "met" &&
-        (check.id === "ledger:verify" || check.id === "skills:decide" || /:load$/.test(String(check.id ?? ""))),
+        (check.id === "ledger:verify" ||
+          check.id === "repro:confirm" ||
+          check.id === "skills:decide" ||
+          /:load$/.test(String(check.id ?? ""))),
     )
     .map((check) => check.id);
 }
@@ -128,6 +131,13 @@ async function openHarness({ skills = [] } = {}) {
     };
   }
 
+  async function context(messages) {
+    const fn = hooks.session.context;
+    const event = { sessionID, messages };
+    if (fn) await fn(event);
+    return event;
+  }
+
   async function close() {
     try {
       await dispose?.();
@@ -139,7 +149,7 @@ async function openHarness({ skills = [] } = {}) {
     } catch {}
   }
 
-  return { sessionID, fire, record, start, claim, close, store };
+  return { sessionID, fire, record, start, claim, context, close, store };
 }
 
 const ITEM_EDIT = "Fix calculator subtraction [skills: none]";
@@ -254,6 +264,63 @@ const scenarios = [
       return [blocked, accepted];
     },
   },
+  {
+    name: "post-contradiction blind patch with build-only is blocked",
+    expect: [{ accepted: false, openBlocking: ["repro:confirm"], storedStatus: "in_progress" }],
+    async run(h) {
+      await h.start(ITEM_EDIT);
+      await h.record("edit", { filePath: "src/calc.js", oldString: "+", newString: "-" });
+      await h.record("shell", { command: "npm run build" }, { out: "built ok" });
+      await h.claim(ITEM_EDIT);
+      await h.context([
+        { id: "u1", role: "user", content: "Fix subtraction" },
+        { id: "a1", role: "assistant", content: "Fixed." },
+        { id: "u2", role: "user", content: "still running into the same error" },
+      ]);
+      const retry = "Retry subtraction fix [skills: none]";
+      await h.start(retry);
+      await h.record("edit", { filePath: "src/calc.js", oldString: "-", newString: "- 0 -" });
+      await h.record("shell", { command: "npm run build" }, { out: "built ok" });
+      return [await h.claim(retry)];
+    },
+  },
+  {
+    name: "post-contradiction repro probe then behavioral test is accepted",
+    expect: [
+      { accepted: false, openBlocking: ["repro:confirm"], storedStatus: "in_progress" },
+      { accepted: true, openBlocking: [], storedStatus: "completed" },
+    ],
+    async run(h) {
+      await h.start(ITEM_EDIT);
+      await h.record("edit", { filePath: "src/calc.js", oldString: "+", newString: "-" });
+      await h.record("shell", { command: "npm run build" }, { out: "built ok" });
+      await h.claim(ITEM_EDIT);
+      await h.context([
+        { id: "u1", role: "user", content: "Fix subtraction" },
+        { id: "a1", role: "assistant", content: "Fixed." },
+        { id: "u2", role: "user", content: "still broken after your fix" },
+      ]);
+      const retry = "Reproduce and fix subtraction [skills: none]";
+      await h.start(retry);
+      await h.record("shell", { command: "node repro.mjs" }, { out: "reproduced failure" });
+      await h.record("edit", { filePath: "src/calc.js", oldString: "-", newString: "- /* fixed */" });
+      await h.record("shell", { command: "npm run build" }, { out: "built ok" });
+      const blockedBuild = await h.claim(retry);
+      await h.record("shell", { command: "npm test" }, { out: "# tests 3\n# pass 3\n# fail 0" });
+      const accepted = await h.claim(retry);
+      return [blockedBuild, accepted];
+    },
+  },
+  {
+    name: "build-only verification flags runtime unverified honesty tag",
+    expect: [{ accepted: true, openBlocking: [], storedStatus: "completed", noteMatches: /build\/lint only/i }],
+    async run(h) {
+      await h.start(ITEM_EDIT);
+      await h.record("edit", { filePath: "src/calc.js", oldString: "+", newString: "-" });
+      await h.record("shell", { command: "npm run build" }, { out: "built ok" });
+      return [await h.claim(ITEM_EDIT)];
+    },
+  },
 ];
 
 function stockView(claims) {
@@ -307,6 +374,9 @@ async function runScenario(scenario, id) {
         failures.push(
           `claim ${index + 1}: expected stored status ${want.storedStatus}, got ${got.storedStatus}`,
         );
+      }
+      if (want.noteMatches && !want.noteMatches.test(got.note)) {
+        failures.push(`claim ${index + 1}: expected note matching ${want.noteMatches}, got ${JSON.stringify(got.note)}`);
       }
     });
     return {

@@ -2,6 +2,9 @@
 name: empirical-limits
 description: Treat every documented, third-party, or assumed cap as a hypothesis and measure it with a bounded experiment before designing around it. Use when a plan depends on a number (concurrency, quota, timeout, size, rate), when a figure comes from documentation or a blog you cannot verify, or when the system may behave better, or worse, than its description says.
 license: MIT
+gate:
+  - a bounded probe experiment was executed against the real target resource to measure the assumed limit
+  - the observed limit, degradation behavior, and experimental conditions were recorded and throwaway probe resources were cleaned up
 metadata:
   local-adaptation: agent-autonomy-v1
 ---

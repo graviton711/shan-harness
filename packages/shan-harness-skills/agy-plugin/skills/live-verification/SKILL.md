@@ -2,6 +2,9 @@
 name: live-verification
 description: Verify a deployed change against the live system, not a local build. Use after any deploy, when a user reports a production symptom (broken font, blank page, 500, wrong content), or before claiming a change is live.
 license: MIT
+gate:
+  - the live deployed revision or URL was resolved and probed directly against the deployed target, not localhost alone
+  - the exact reported path or changed surface was exercised live and console, network, or rendered output was verified
 metadata:
   local-adaptation: agent-autonomy-v1
 ---

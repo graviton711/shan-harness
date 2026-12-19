@@ -646,6 +646,180 @@ test("work-state SHAN_VERIFY_PATTERN overrides verification detection and quoted
   });
 });
 
+test("work-state build-only verification flags runtime unverified while behavioral tests do not", async () => {
+  await withNoNetworkJudge(async (fetchCalls) => {
+    const h = await createWorkStateHarness();
+    try {
+      const item1 = "Adjust layout styles [skills: none]";
+      await writeTodos(h.todoAfter, h.sessionID, [{ content: item1, status: "in_progress" }]);
+      await recordToolCall(h, "edit", { filePath: "web/ui/src/index.css", oldString: "a", newString: "b" });
+      await recordToolCall(h, "shell", { command: "npm run build" }, { out: "built in 1.2s" });
+      const buildOnly = await writeTodos(h.todoAfter, h.sessionID, [{ content: item1, status: "completed" }]);
+      assert.ok(!/NOT complete/.test(buildOnly.result.content), `build-only still passes floor, got: ${buildOnly.result.content}`);
+      assert.match(buildOnly.result.content, /build\/lint only/i, `expected build/lint honesty tag, got: ${buildOnly.result.content}`);
+
+      const item2 = "Fix calc math [skills: none]";
+      await writeTodos(h.todoAfter, h.sessionID, [{ content: item2, status: "in_progress" }]);
+      await recordToolCall(h, "edit", { filePath: "src/calc.js", oldString: "+", newString: "-" });
+      await recordToolCall(h, "shell", { command: "npm test" }, { out: "# tests 3\n# pass 3\n# fail 0" });
+      const tested = await writeTodos(h.todoAfter, h.sessionID, [{ content: item2, status: "completed" }]);
+      assert.ok(!/NOT complete/.test(tested.result.content));
+      assert.ok(!/build\/lint only/i.test(tested.result.content), `behavioral test must not get build-only tag: ${tested.result.content}`);
+      assert.equal(fetchCalls(), 0);
+    } finally {
+      await h.dispose();
+    }
+  });
+});
+
+test("work-state contradiction gate blocks blind re-patch and build-only after user says still broken, then accepts repro + behavioral check", async () => {
+  await withNoNetworkJudge(async (fetchCalls) => {
+    const h = await createWorkStateHarness();
+    try {
+      // Turn 1: initial bug report mentioning "still broken" must NOT arm contradiction before any prior fix/edit.
+      const ctxHook = h.hooks.session.context;
+      await ctxHook({
+        sessionID: h.sessionID,
+        messages: [{ id: "u1", role: "user", content: "The toggle animation is still broken in prod, please fix it" }],
+      });
+      const firstItem = "Fix toggle animation [skills: none]";
+      await writeTodos(h.todoAfter, h.sessionID, [{ content: firstItem, status: "in_progress" }]);
+      await recordToolCall(h, "edit", { filePath: "src/theme.tsx", oldString: "a", newString: "b" });
+      await recordToolCall(h, "shell", { command: "npm run build" }, { out: "ok" });
+      const firstDone = await writeTodos(h.todoAfter, h.sessionID, [{ content: firstItem, status: "completed" }]);
+      assert.ok(!/NOT complete/.test(firstDone.result.content), "turn-1 bug report must not falsely arm post-fix contradiction");
+
+      // Turn 2: user contradicts the prior fix -> arms repro:confirm.
+      const ctxEvent2 = {
+        sessionID: h.sessionID,
+        messages: [
+          { id: "u1", role: "user", content: "Fix toggle animation" },
+          { id: "a1", role: "assistant", content: "Fixed and shipped." },
+          { id: "u2", role: "user", content: "still running into the same error. nothing different" },
+        ],
+      };
+      await ctxHook(ctxEvent2);
+      const retryItem = "Re-diagnose toggle animation bug [skills: none]";
+      await writeTodos(h.todoAfter, h.sessionID, [{ content: retryItem, status: "in_progress" }]);
+
+      // Blind edit + build-only right after contradiction -> MUST be blocked on repro:confirm.
+      await recordToolCall(h, "edit", { filePath: "src/theme.tsx", oldString: "b", newString: "c" });
+      await recordToolCall(h, "shell", { command: "npm run build" }, { out: "built ok" });
+      const blockedBlind = await writeTodos(h.todoAfter, h.sessionID, [{ content: retryItem, status: "completed" }]);
+      assert.match(blockedBlind.result.content, /NOT complete/, `blind re-patch with build-only must be blocked, got: ${blockedBlind.result.content}`);
+      const savedMid = h.store.get("ws/" + h.sessionID);
+      assert.equal(savedMid.items.find((i) => i.text === retryItem)?.checks.find((c) => c.id === "repro:confirm")?.state, "unmet");
+
+      // Now do a real repro/investigation step BEFORE a new edit, then verify with a behavioral test.
+      await recordToolCall(h, "websearch", { query: "startViewTransition clip-path mobile address bar" }, { out: "Chromium 544452046" });
+      await recordToolCall(h, "edit", { filePath: "src/theme.tsx", oldString: "c", newString: "d" });
+      // Build-only is STILL not enough for repro:confirm.
+      await recordToolCall(h, "shell", { command: "npm run build" }, { out: "built ok" });
+      const stillBlockedBuild = await writeTodos(h.todoAfter, h.sessionID, [{ content: retryItem, status: "completed" }]);
+      assert.match(stillBlockedBuild.result.content, /NOT complete/, "build-only must not clear repro:confirm");
+
+      // Behavioral verification (test or browser probe) clears repro:confirm.
+      await recordToolCall(h, "shell", { command: "npm test" }, { out: "# tests 4\n# pass 4\n# fail 0" });
+      const accepted = await writeTodos(h.todoAfter, h.sessionID, [{ content: retryItem, status: "completed" }]);
+      assert.ok(!/NOT complete/.test(accepted.result.content), `repro + behavioral test must accept, got: ${accepted.result.content}`);
+
+      // Next unrelated item should not inherit cleared contradiction.
+      const nextItem = "Update CSS spacing [skills: none]";
+      await writeTodos(h.todoAfter, h.sessionID, [{ content: nextItem, status: "in_progress" }]);
+      await recordToolCall(h, "edit", { filePath: "src/index.css", oldString: "8px", newString: "6px" });
+      await recordToolCall(h, "shell", { command: "npm run build" }, { out: "ok" });
+      const nextDone = await writeTodos(h.todoAfter, h.sessionID, [{ content: nextItem, status: "completed" }]);
+      assert.ok(!/NOT complete/.test(nextDone.result.content), "cleared contradiction must not leak to later items");
+      assert.equal(fetchCalls(), 0);
+    } finally {
+      await h.dispose();
+    }
+  });
+});
+
+test("work-state repeated-edit hint surfaces in context after 3 edits to the same source file", async () => {
+  await withNoNetworkJudge(async () => {
+    const h = await createWorkStateHarness();
+    try {
+      const item = "Debug parser edge case [skills: none]";
+      await writeTodos(h.todoAfter, h.sessionID, [{ content: item, status: "in_progress" }]);
+      await recordToolCall(h, "edit", { filePath: "src/parser.js", oldString: "1", newString: "2" });
+      await recordToolCall(h, "edit", { filePath: "src/parser.js", oldString: "2", newString: "3" });
+      await recordToolCall(h, "edit", { filePath: "src/parser.js", oldString: "3", newString: "4" });
+      const ctxEvent = { sessionID: h.sessionID, messages: [{ id: "u1", role: "user", content: "fix parser" }] };
+      await h.hooks.session.context(ctxEvent);
+      const injected = ctxEvent.messages.at(-1)?.content?.[0]?.text ?? "";
+      assert.match(injected, /repeated edits to src\/parser\.js/i, `expected repeated-edit hint in context, got: ${injected}`);
+    } finally {
+      await h.dispose();
+    }
+  });
+});
+
+test("work-state hybrid decision model detects indirect contradiction and verifies ad-hoc repro scripts when key is present", async () => {
+  const savedJudge = process.env.SHAN_JUDGE;
+  const savedKey = process.env.GEMINI_DECISION_API_KEY;
+  const originalFetch = globalThis.fetch;
+  process.env.SHAN_JUDGE = "on";
+  process.env.GEMINI_DECISION_API_KEY = "test-fake-key";
+  const askedQuestions = [];
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    const keys = Object.keys(body.questions ?? {});
+    askedQuestions.push(keys);
+    const answers = {};
+    for (const k of keys) {
+      if (k === "contradiction") answers[k] = { noul: 0.92 };
+      else if (k === "behavioral_verify") answers[k] = { noul: 0.88 };
+      else answers[k] = { noul: 0.9 };
+    }
+    return { ok: true, status: 200, json: async () => ({ answers }) };
+  };
+  const h = await createWorkStateHarness();
+  try {
+    // Prior completed fix
+    const first = "Fix theme reveal [skills: none]";
+    await writeTodos(h.todoAfter, h.sessionID, [{ content: first, status: "in_progress" }]);
+    await recordToolCall(h, "edit", { filePath: "src/theme.tsx", oldString: "a", newString: "b" });
+    await recordToolCall(h, "shell", { command: "npm test" }, { out: "# pass 1\n# fail 0" });
+    await writeTodos(h.todoAfter, h.sessionID, [{ content: first, status: "completed" }]);
+
+    // Indirect user contradiction (does NOT match CONTRADICTION_RE) -> hybrid decision model arms repro:confirm
+    await h.hooks.session.context({
+      sessionID: h.sessionID,
+      messages: [
+        { id: "u1", role: "user", content: "Fix theme reveal" },
+        { id: "a1", role: "assistant", content: "Fixed." },
+        { id: "u2", role: "user", content: "nope, try again" },
+      ],
+    });
+    assert.ok(askedQuestions.some((keys) => keys.includes("contradiction")), "expected decision model contradiction check on indirect reply");
+
+    const retry = "Re-investigate theme reveal [skills: none]";
+    await writeTodos(h.todoAfter, h.sessionID, [{ content: retry, status: "in_progress" }]);
+
+    // Pre-edit probe + edit + build-only MUST stay blocked (build-only never cleared by judge)
+    await recordToolCall(h, "shell", { command: "node repro.mjs" }, { out: "repro FAILED: bottom band clipped" });
+    await recordToolCall(h, "edit", { filePath: "src/theme.tsx", oldString: "b", newString: "c" });
+    await recordToolCall(h, "shell", { command: "npm run build" }, { out: "built ok" });
+    const blockedBuild = await writeTodos(h.todoAfter, h.sessionID, [{ content: retry, status: "completed" }]);
+    assert.match(blockedBuild.result.content, /NOT complete/, "build-only must stay blocked under repro:confirm even with judge on");
+
+    // Ad-hoc behavioral repro script after edit -> hybrid decision model confirms behavioral verification and accepts
+    await recordToolCall(h, "shell", { command: "node repro.mjs" }, { out: "repro PASSED: full height covered" });
+    const accepted = await writeTodos(h.todoAfter, h.sessionID, [{ content: retry, status: "completed" }]);
+    assert.ok(askedQuestions.some((keys) => keys.includes("behavioral_verify")), "expected decision model check for ad-hoc post-edit probe");
+    assert.ok(!/NOT complete/.test(accepted.result.content), `ad-hoc repro script verified by decision model should accept, got: ${accepted.result.content}`);
+  } finally {
+    await h.dispose();
+    globalThis.fetch = originalFetch;
+    if (savedJudge === undefined) delete process.env.SHAN_JUDGE;
+    else process.env.SHAN_JUDGE = savedJudge;
+    if (savedKey === undefined) delete process.env.GEMINI_DECISION_API_KEY;
+    else process.env.GEMINI_DECISION_API_KEY = savedKey;
+  }
+});
+
 // ---------------------------------------------------------------------------
 // 2. follow-through.js tests
 // ---------------------------------------------------------------------------
@@ -957,6 +1131,33 @@ test("work-state-hook: parses JSON-stringified update_steps args, scopes skills 
     );
     assert.ok(JSON.parse(p1.out).injectSteps?.length === 1, `first PreInvocation should inject reminder, got: ${p1.out}`);
     assert.equal(p2.out, "{}", `second PreInvocation with same cached audit must NOT duplicate permanent systemMessage, got: ${p2.out}`);
+
+    // Reading a SKILL.md inside an unrelated workspace repo (outside PLUGIN_ROOT) must NOT bind that skill.
+    const txRepo = join(tmp, "transcript-repo-read.jsonl");
+    writeFileSync(
+      txRepo,
+      [
+        JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "Inspect skills repo" }),
+        JSON.stringify({
+          type: "PLANNER_RESPONSE",
+          source: "MODEL",
+          content: "Reading repo file",
+          toolCalls: [
+            { name: "read_file", args: { Path: "D:\\OtherRepo\\skills\\visual-ratchet\\SKILL.md" } },
+            { name: "update_steps", args: { steps: JSON.stringify([{ status: "in_progress", title: "Audit skills" }]) } },
+          ],
+        }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    const rRepo = runHook(
+      "work-state-hook.mjs",
+      { conversationId: "cid-repo-read", hookEventName: "PreInvocation", transcriptPath: txRepo },
+      { PLUGIN_DATA: tmp, GEMINI_DECISION_API_KEY: "" },
+    );
+    assert.equal(rRepo.status, 0);
+    const stRepo = JSON.parse(readFileSync(join(tmp, "work-state-cid-repo-read.json"), "utf8"));
+    assert.deepEqual(stRepo.loadedSkills, [], `repo-local SKILL.md read must not bind skill, got: ${JSON.stringify(stRepo.loadedSkills)}`);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -1602,7 +1803,42 @@ test("guardrail demo --json runs key-free through the root plugin and reports re
   assert.ok(out.events.some((event) => event.kind === "accept"));
 });
 
-test("evaluate --json runs all 8 stock-vs-gated scenarios offline and matches expectations", () => {
+test("work-state resolves authored gate lines for root-cause-debugging, pre-mortem, and core engineering skills", async () => {
+  const expected = {
+    "root-cause-debugging": 3,
+    "pre-mortem": 3,
+    testing: 3,
+    "test-driven-development": 2,
+    "live-verification": 2,
+    "doubt-driven-development": 2,
+    "empirical-limits": 2,
+    "code-review-and-quality": 2,
+    "spec-driven-development": 2,
+  };
+  for (const [skillId, count] of Object.entries(expected)) {
+    const skillPath = join(AGY_DIR, "skills", skillId, "SKILL.md");
+    assert.equal(existsSync(skillPath), true, `${skillId}/SKILL.md must exist`);
+    const item = {
+      text: `Apply ${skillId} [skills: ${skillId}]`,
+      status: "in_progress",
+      skills: [skillId],
+      checks: [],
+      createdAt: Date.now(),
+    };
+    const mockCtx = {
+      skill: {
+        list: async () => ({
+          data: [{ id: skillId, name: skillId, path: skillPath, content: `\n# ${skillId}\n` }],
+        }),
+      },
+    };
+    await ws.resolveItem(mockCtx, item, { loadedSkills: [skillId] });
+    const authored = item.checks.filter((c) => c.skill === skillId && !/:load$/.test(c.id));
+    assert.equal(authored.length, count, `expected ${count} authored gate lines from ${skillId}, got ${authored.length}`);
+  }
+});
+
+test("evaluate --json runs all 11 stock-vs-gated scenarios offline and matches expectations", () => {
   const res = spawnSync(process.execPath, [EVAL_PATH, "--json"], {
     encoding: "utf8",
     timeout: 60_000,
@@ -1612,11 +1848,11 @@ test("evaluate --json runs all 8 stock-vs-gated scenarios offline and matches ex
   const out = JSON.parse(res.stdout);
   assert.equal(out.ok, true);
   assert.equal(out.mode, "deterministic key-free");
-  assert.equal(out.scenarios, 8);
-  assert.equal(out.passed, 8);
+  assert.equal(out.scenarios, 11);
+  assert.equal(out.passed, 11);
   assert.equal(out.failed, 0);
   assert.equal(out.networkCalls, 0);
-  assert.equal(out.rows.length, 8);
+  assert.equal(out.rows.length, 11);
   assert.ok(out.rows.every((row) => row.ok));
   assert.ok(out.rows.every((row) => row.stock.every((value) => value === "accepted")));
   assert.ok(out.rows.some((row) => row.gated.some((value) => value.startsWith("blocked"))));

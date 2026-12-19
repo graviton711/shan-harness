@@ -160,6 +160,27 @@ const DEFAULT_VERIFY_RE = new RegExp(
 const REDIRECT_RE = /(?:^|[^<>&])>>?\s*(?![&])(?:"([^"]+)"|'([^']+)'|([^\s"'|;&]+))/g;
 const ROUTINE_VERIFY_CMD_RE =
   /\b(?:npm|pnpm|yarn|bun)\b|\b(?:npx|node|python3?|py|deno|cargo|go|mvn|gradle|dotnet|swift|make|just|uv)\b|\b(?:pytest|vitest|jest|mocha|tsc|eslint|prettier|ruff)\b/i;
+const BEHAVIORAL_VERIFY_RE = new RegExp(
+  [
+    String.raw`\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:[\w:-]*test[\w:-]*|e2e|spec)\b`,
+    String.raw`\b(?:npx\s+)?(?:vitest|jest|mocha|playwright|cypress|ava|tap)\b`,
+    String.raw`\bpytest\b`,
+    String.raw`\b(?:python3?|py)\s+-m\s+(?:pytest|unittest)\b`,
+    String.raw`\bnode\s+--test\b`,
+    String.raw`\bcargo\s+test\b`,
+    String.raw`\bgo\s+test\b`,
+    String.raw`\bmvn\s+(?:test|verify)\b`,
+    String.raw`\bgradle\s+test\b`,
+    String.raw`\bdotnet\s+test\b`,
+    String.raw`\bswift\s+test\b`,
+    String.raw`\b(?:make|just)\s+test\b`,
+  ].join("|"),
+  "i",
+);
+const PROBE_TOOL_RE = /^(?:browse|.*browse.*|playwright.*|devtools.*|websearch|webfetch|search_web|execute)$/i;
+const RUNTIME_PROBE_TOOL_RE = /^(?:browse|.*browse.*|playwright.*|devtools.*|execute)$/i;
+const CONTRADICTION_RE =
+  /\b(?:still\s+(?:broken|fail(?:s|ing)?|buggy|happening|running\s+into|doesn'?t\s+work|not\s+working|the\s+same)|same\s+(?:error|bug|issue|problem)|not\s+fixed|didn'?t\s+fix|hasn'?t\s+fixed|nothing\s+(?:different|changed)|haven'?t\s+(?:found|knew|known)\s+the\s+root\s+cause)\b|(?:vẫn\s+(?:lỗi|bị|như\s+cũ|không\s+chạy)|chưa\s+(?:sửa\s+được|hết\s+lỗi))/iu;
 
 function verifyPattern() {
   const custom = String(process.env.SHAN_VERIFY_PATTERN ?? "").trim();
@@ -176,9 +197,52 @@ function verifyPattern() {
 // Commands can carry the words "npm test" inside an echo or commit message.
 // Match against the command with quoted literals removed so only an actual
 // invocation counts.
+function stripQuoted(command) {
+  return String(command ?? "").replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, " ");
+}
+
 function isVerificationCommand(command) {
-  const core = String(command ?? "").replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, " ");
-  return verifyPattern().test(core);
+  return verifyPattern().test(stripQuoted(command));
+}
+
+function verificationKind(command) {
+  const core = stripQuoted(command);
+  const custom = String(process.env.SHAN_VERIFY_PATTERN ?? "").trim();
+  if (custom && verifyPattern().test(core)) return "behavioral";
+  if (BEHAVIORAL_VERIFY_RE.test(core)) return "behavioral";
+  if (DEFAULT_VERIFY_RE.test(core)) return "build_only";
+  return "none";
+}
+
+function isProbeEvent(event) {
+  const tool = String(event?.tool ?? "");
+  if (PROBE_TOOL_RE.test(tool)) return true;
+  if (SHELL_TOOL_RE.test(tool)) {
+    const command =
+      typeof event.cmd === "string" && event.cmd
+        ? event.cmd
+        : typeof event.input === "object"
+          ? commandOf(event.input)
+          : String(event.input ?? "");
+    if (!command || editInfo(event).edit) return false;
+    return verificationKind(command) !== "build_only";
+  }
+  return false;
+}
+
+function isBehavioralVerifyEvent(event) {
+  const tool = String(event?.tool ?? "");
+  if (RUNTIME_PROBE_TOOL_RE.test(tool)) {
+    return event?.ok !== false && event?.status !== "error";
+  }
+  if (!isVerificationEvent(event)) return false;
+  const command =
+    typeof event.cmd === "string" && event.cmd
+      ? event.cmd
+      : typeof event.input === "object"
+        ? commandOf(event.input)
+        : String(event.input ?? "");
+  return verificationKind(command) === "behavioral" && verificationPassed(event);
 }
 
 function ignoredEditPath(path) {
@@ -328,35 +392,116 @@ function verificationPassed(event) {
 // Replay the events in an item's window in chronological order. Any edit
 // (other than docs/images/lockfiles) resets verification; a later passing
 // verification command satisfies the ledger until the next edit.
-function ledgerVerdict(events) {
+function ledgerVerdict(events, { contradictedAt = 0, adHocVerifiedAt = 0 } = {}) {
   let edited = false;
   let verified = false;
+  let verifyKind = "none";
   let lastEditPath = "";
+  let lastEditAt = 0;
   let failedSinceEdit = false;
+  const editCounts = new Map();
+  let repeatedEditPath = "";
+
+  // Post-contradiction tracking: after the user reports a fix still fails,
+  // require a probe/repro before patching and behavioral verification after.
+  let sawProbe = false;
+  let probedBeforeEdit = false;
+  let editedAfterContradiction = false;
+  let postEditBehavioral = false;
+  let postEditProbes = [];
+
   for (const event of Array.isArray(events) ? events : []) {
     if (!event || /^todowrite$/i.test(String(event.tool ?? ""))) continue;
+    const inContradiction = contradictedAt > 0 && (event.t ?? 0) >= contradictedAt;
     const edit = editInfo(event);
     if (edit.edit) {
       edited = true;
       verified = false;
+      verifyKind = "none";
       failedSinceEdit = false;
       lastEditPath = edit.path || "file";
+      lastEditAt = event.t ?? 0;
+      const count = (editCounts.get(lastEditPath) ?? 0) + 1;
+      editCounts.set(lastEditPath, count);
+      if (count >= 3 && !repeatedEditPath) repeatedEditPath = lastEditPath;
+      if (inContradiction) {
+        editedAfterContradiction = true;
+        if (sawProbe) probedBeforeEdit = true;
+        postEditBehavioral = false;
+        postEditProbes = [];
+      }
       continue;
     }
+    if (inContradiction) {
+      if (isProbeEvent(event)) sawProbe = true;
+      if (isBehavioralVerifyEvent(event)) {
+        if (editedAfterContradiction) postEditBehavioral = true;
+        else sawProbe = true;
+      } else if (
+        editedAfterContradiction &&
+        SHELL_TOOL_RE.test(String(event.tool ?? "")) &&
+        isProbeEvent(event) &&
+        verificationPassed(event)
+      ) {
+        postEditProbes.push(event);
+      }
+    }
     if (isVerificationEvent(event)) {
+      const command =
+        typeof event.cmd === "string" && event.cmd
+          ? event.cmd
+          : typeof event.input === "object"
+            ? commandOf(event.input)
+            : String(event.input ?? "");
       const passed = verificationPassed(event);
+      const kind = verificationKind(command);
       if (edited) {
         if (passed) {
           verified = true;
           failedSinceEdit = false;
+          if (kind === "behavioral" || verifyKind !== "behavioral") verifyKind = kind;
         } else {
           verified = false;
+          verifyKind = "none";
           failedSinceEdit = true;
         }
       }
+    } else if (edited && verified && RUNTIME_PROBE_TOOL_RE.test(String(event.tool ?? "")) && event.ok !== false && event.status !== "error") {
+      verifyKind = "behavioral";
     }
   }
-  return { edited, verified, lastEditPath, failedSinceEdit };
+
+  if (adHocVerifiedAt > 0 && adHocVerifiedAt >= lastEditAt && postEditProbes.length > 0) {
+    postEditBehavioral = true;
+    if (edited) {
+      verified = true;
+      verifyKind = "behavioral";
+      failedSinceEdit = false;
+    }
+  }
+
+  const reproConfirmed =
+    contradictedAt <= 0
+      ? true
+      : editedAfterContradiction
+        ? probedBeforeEdit && postEditBehavioral
+        : sawProbe;
+
+  return {
+    edited,
+    verified,
+    verifyKind,
+    lastEditPath,
+    lastEditAt,
+    failedSinceEdit,
+    repeatedEditPath,
+    contradictedAt,
+    probedBeforeEdit,
+    editedAfterContradiction,
+    postEditBehavioral,
+    postEditProbes,
+    reproConfirmed,
+  };
 }
 
 function ledgerCheck(verdict) {
@@ -391,9 +536,47 @@ function updateLedgerCheck(check, verdict) {
   return check;
 }
 
+function reproCheck(verdict) {
+  const check = {
+    id: "repro:confirm",
+    skill: "",
+    source: "ledger",
+    text: "after a failed fix, reproduce or investigate the failure via a different probe before editing, then verify with a behavioral test or runtime probe",
+    label: "reproduce and behaviorally verify after failed fix",
+    state: "unmet",
+  };
+  return updateReproCheck(check, verdict);
+}
+
+function updateReproCheck(check, verdict) {
+  if (!verdict?.contradictedAt || verdict.reproConfirmed) {
+    check.state = "met";
+    check.label = "reproduce and behaviorally verify after failed fix";
+    check.text =
+      "after a failed fix, reproduce or investigate the failure via a different probe before editing, then verify with a behavioral test or runtime probe";
+    return check;
+  }
+  check.state = "unmet";
+  if (verdict.editedAfterContradiction && !verdict.probedBeforeEdit) {
+    check.label = "reproduce or probe before patching again";
+    check.text =
+      "the user reported the issue persists; run a different repro, probe, browser check, or primary-source check before patching again";
+  } else if (verdict.editedAfterContradiction && !verdict.postEditBehavioral) {
+    check.label = "verify fix with behavioral test or runtime probe";
+    check.text =
+      "after a failed fix, build/lint alone is not enough; verify the fix with a behavioral test or runtime probe";
+  } else {
+    check.label = "reproduce or probe the reported failure";
+    check.text =
+      "the user reported the issue persists; reproduce the failure via a materially different route before claiming it fixed";
+  }
+  return check;
+}
+
 function isBlockingCheck(check) {
   return (
     check?.id === "ledger:verify" ||
+    check?.id === "repro:confirm" ||
     check?.id === "skills:decide" ||
     /:load$/.test(String(check?.id ?? ""))
   );
@@ -407,6 +590,7 @@ function applyDeterministicState(check, { loaded, ledger }) {
   if (check.id === "skills:decide") check.state = "unmet";
   else if (/:load$/.test(String(check.id))) check.state = loaded.has(check.skill) ? "met" : "unmet";
   else if (check.id === "ledger:verify") updateLedgerCheck(check, ledger);
+  else if (check.id === "repro:confirm") updateReproCheck(check, ledger);
   return check.state !== before || check.label !== beforeLabel || check.text !== beforeText;
 }
 
@@ -430,9 +614,68 @@ function ledgerEventsFor(state, sessionID, since) {
 
 function computeLedger(state, sessionID, item) {
   const since = item?.createdAt ?? item?.startedAt ?? 0;
-  let events = ledgerEventsFor(state, sessionID, since);
-  if (!events.length && since > 0) events = ledgerEventsFor(state, sessionID, 0);
-  return ledgerVerdict(events);
+  const contradictedAt = item?.contradictedAt ?? 0;
+  const adHocVerifiedAt = item?.adHocVerifiedAt ?? 0;
+  const windowStart = contradictedAt > 0 && contradictedAt < since ? contradictedAt : since;
+  let events = ledgerEventsFor(state, sessionID, windowStart);
+  if (!events.length && windowStart > 0) events = ledgerEventsFor(state, sessionID, 0);
+  return ledgerVerdict(events, { contradictedAt, adHocVerifiedAt });
+}
+
+// Hybrid semantic fallback (only invoked when judgeEnabled() is true and
+// deterministic regexes did not already decide). Stays 0-network offline.
+async function classifyContradiction(userText, priorAssistantText) {
+  if (!judgeEnabled()) return false;
+  const input = [
+    "PRIOR ASSISTANT MESSAGE:",
+    clip(priorAssistantText || "(prior work completed)", 1200),
+    "",
+    "NEW USER MESSAGE:",
+    clip(userText, 1200),
+  ].join("\n");
+  const answers = await ask(
+    input,
+    {
+      contradiction: {
+        type: "noul",
+        instructions:
+          "The user is reporting that a prior fix or change still fails, did not solve the problem, or reproduces the same bug.",
+        criteria: {
+          true_description:
+            "The user contradicts a prior fix or says the bug/error still happens (even indirectly or in any language).",
+          false_description:
+            "The user is asking a new unrelated task, follow-up question, or approving the previous work.",
+        },
+      },
+    },
+    { bypassGap: true },
+  );
+  return Number(answers?.contradiction?.noul ?? 0) >= 0.75;
+}
+
+async function classifyAdhocBehavioralVerify(item, probes) {
+  if (!judgeEnabled() || !probes?.length) return false;
+  const detail = probes
+    .slice(-4)
+    .map((e) => `- cmd: ${clip(e.cmd || e.input, 200)}\n  out: ${clip(e.out, 400)}`)
+    .join("\n");
+  const input = [`TODO ITEM: ${clip(item.text, 400)}`, "", "POST-EDIT COMMANDS:", detail].join("\n");
+  const answers = await ask(
+    input,
+    {
+      behavioral_verify: {
+        type: "noul",
+        instructions:
+          "These post-edit commands actually exercised and verified the fix's runtime behavior (reproduction script, endpoint check, behavioral probe) and passed, rather than merely compiling, linting, or inspecting files.",
+        criteria: {
+          true_description: "A command ran the fixed code/behavior and observed a passing behavioral result.",
+          false_description: "Commands only compiled, linted, printed status/files, or showed a failure/inconclusive output.",
+        },
+      },
+    },
+    { bypassGap: true },
+  );
+  return Number(answers?.behavioral_verify?.noul ?? 0) >= 0.7;
 }
 
 function decisionKey() {
@@ -780,7 +1023,14 @@ async function resolveItem(ctx, item, state, sessionID) {
   const skills = Array.isArray(item.skills) ? item.skills : [];
   const bound = skills.filter((id) => id && id.toLowerCase() !== "none");
   const loaded = new Set(Array.isArray(state?.loadedSkills) ? state.loadedSkills : []);
+  let latchedContradiction = false;
+  if (state?.contradictedAt && state.contradictedAt > (item.contradictedAt ?? 0) && item.status !== "completed") {
+    item.contradictedAt = state.contradictedAt;
+    latchedContradiction = true;
+  }
   const ledger = computeLedger(state, sessionID, item);
+  item.verifyKind = ledger.verifyKind;
+  item.repeatedEditPath = ledger.repeatedEditPath;
   const deterministic = { loaded, ledger };
   const sources = await skillSources(ctx, bound);
   const key = gateKeyOf(sources);
@@ -788,7 +1038,11 @@ async function resolveItem(ctx, item, state, sessionID) {
   if (settled) {
     // Deterministic lines are facts about the ledger and loaded skills, not
     // judged claims, so they stay current even when the gate shape is settled.
-    let changed = false;
+    let changed = latchedContradiction;
+    if (item.contradictedAt && !item.checks.some((check) => check.id === "repro:confirm")) {
+      item.checks.unshift(reproCheck(ledger));
+      changed = true;
+    }
     for (const check of item.checks) {
       if (applyDeterministicState(check, deterministic)) changed = true;
     }
@@ -808,6 +1062,7 @@ async function resolveItem(ctx, item, state, sessionID) {
   add(positionCheck());
   if (!skills.length) add(decisionCheck());
   for (const id of bound) add(loadCheck(id, loaded.has(id)));
+  if (item.contradictedAt) add(reproCheck(ledger));
   add(ledgerCheck(ledger));
   for (const source of sources) {
     trace(`gate-source ${source.id} authored=${source.gate.length}`);
@@ -1056,15 +1311,21 @@ function auditAge(item) {
 // it goes, only when the gap is deterministic or audited-unmet.
 function workNote(state, item) {
   const gap = actionableGap(item);
-  if (!gap) return "";
+  const repeat = item?.repeatedEditPath
+    ? ` Repeated edits to ${item.repeatedEditPath}: re-check your root-cause hypothesis and test setup before patching again.`
+    : "";
+  if (!gap && !repeat) return "";
   const index = state.items.indexOf(item) + 1;
+  if (!gap) {
+    return `<work-state>Item ${index}/${state.items.length} ·${repeat}</work-state>`;
+  }
   const where =
     gap.source === "item" || gap.id === "position:state" || gap.id === "skills:decide"
       ? "Record it in the todo item text (do not create a separate file or restate this)."
       : /:load$/.test(String(gap.id ?? ""))
         ? "Call the skill tool (do not restate this)."
         : "Verify with tool calls (do not restate this).";
-  return `<work-state>Item ${index}/${state.items.length} · gate ${metCount(item)}/${item.checks.length} · next: ${clip(gap.text ?? gap.label, 240)}. ${where}</work-state>`;
+  return `<work-state>Item ${index}/${state.items.length} · gate ${metCount(item)}/${item.checks.length} · next: ${clip(gap.text ?? gap.label, 240)}. ${where}${repeat}</work-state>`;
 }
 
 function footer(state, item) {
@@ -1145,8 +1406,9 @@ function eventPath(sessionID) {
 // or a server restart does not erase the evidence a claim is judged against.
 function recordEvent(sessionID, state, tool, input, event) {
   if (/^todowrite$/i.test(String(tool))) return;
+  const lastT = Math.max(state.events.at(-1)?.t ?? 0, state.contradictedAt ?? 0);
   const entry = {
-    t: Date.now(),
+    t: Math.max(Date.now(), lastT + 1),
     tool,
     skill: /^skill$/i.test(tool) ? String(input?.id ?? input?.name ?? "") : "",
     ok: event.status === "completed",
@@ -1482,6 +1744,32 @@ export default {
           const hasAssistantAfterUser =
             lastUserIdx >= 0 && event.messages.slice(lastUserIdx + 1).some((m) => m?.role === "assistant");
 
+          if (text && lastUserKey && state.lastCheckedUserKey !== lastUserKey) {
+            state.lastCheckedUserKey = lastUserKey;
+            const hadPriorWork =
+              (state.done?.length ?? 0) > 0 ||
+              state.events.some((entry) => editInfo(entry).edit);
+            if (hadPriorWork) {
+              let contradicted = CONTRADICTION_RE.test(text);
+              if (!contradicted && judgeEnabled()) {
+                let priorAssistant = "";
+                for (let i = lastUserIdx - 1; i >= 0; i--) {
+                  if (event.messages[i]?.role === "assistant") {
+                    priorAssistant = messageText(event.messages[i].content);
+                    break;
+                  }
+                }
+                contradicted = await classifyContradiction(text, priorAssistant);
+              }
+              if (contradicted) {
+                const lastT = Math.max(state.events.at(-1)?.t ?? 0, state.contradictedAt ?? 0);
+                state.contradictedAt = Math.max(Date.now(), lastT + 1);
+                await save(ctx, sessionID, state);
+                trace(`[${tag(sessionID)}] contradiction armed at=${state.contradictedAt}`);
+              }
+            }
+          }
+
           if (!state.items.length) {
             const adopted = latestTodoFromMessages(event.messages);
             if (adopted) {
@@ -1631,6 +1919,22 @@ export default {
             const rejectedList = [];
             for (const entry of claimed) {
               await resolveItem(ctx, entry, state, sessionID);
+              // Hybrid fallback: when repro:confirm is waiting on behavioral
+              // verification and an ad-hoc non-build shell probe ran after the
+              // edit, ask the decision model (if configured) before blocking.
+              if (entry.contradictedAt && judgeEnabled()) {
+                const repro = entry.checks.find((c) => c.id === "repro:confirm");
+                if (repro && repro.state !== "met") {
+                  const ledgerNow = computeLedger(state, sessionID, entry);
+                  if (ledgerNow.probedBeforeEdit && !ledgerNow.postEditBehavioral && ledgerNow.postEditProbes.length) {
+                    const ok = await classifyAdhocBehavioralVerify(entry, ledgerNow.postEditProbes);
+                    if (ok) {
+                      entry.adHocVerifiedAt = Math.max(Date.now(), ledgerNow.lastEditAt);
+                      await resolveItem(ctx, entry, state, sessionID);
+                    }
+                  }
+                }
+              }
               const blockingOpen = entry.checks.filter((check) => isBlockingCheck(check) && check.state !== "met");
               if (blockingOpen.length) {
                 entry.status = "in_progress";
@@ -1650,6 +1954,8 @@ export default {
               if (entry.checks.some((check) => isBlockingCheck(check) && check.state !== "met")) {
                 entry.status = "in_progress";
                 rejectedList.push(entry);
+              } else if (entry.contradictedAt && state.contradictedAt === entry.contradictedAt) {
+                state.contradictedAt = 0;
               }
             }
 
@@ -1676,11 +1982,13 @@ export default {
               const advisoryUnmet = last.checks
                 .filter((check) => !isBlockingCheck(check) && check.state === "unmet")
                 .map((check) => check.id);
+              const buildOnlyTag =
+                last.verifyKind === "build_only" ? " [build/lint only — runtime behavior unverified]" : "";
               note = allMet
-                ? `Work-state: item "${clip(last.text, 80)}" complete (all gate lines met).`
+                ? `Work-state: item "${clip(last.text, 80)}" complete (all gate lines met).${buildOnlyTag}`
                 : advisoryUnmet.length
-                  ? `Work-state: item "${clip(last.text, 80)}" complete (deterministic gate met; advisory unmet: ${advisoryUnmet.join(", ")}).`
-                  : `Work-state: item "${clip(last.text, 80)}" complete (deterministic gate met).`;
+                  ? `Work-state: item "${clip(last.text, 80)}" complete (deterministic gate met; advisory unmet: ${advisoryUnmet.join(", ")}).${buildOnlyTag}`
+                  : `Work-state: item "${clip(last.text, 80)}" complete (deterministic gate met).${buildOnlyTag}`;
             }
             if (event.status === "completed") {
               event.result = appendText(event.result, note);
@@ -1730,4 +2038,4 @@ export default {
 };
 
 // Exported for the offline test; not used by OpenCode.
-export const __test = { authoredGate, gateIsFallback, labelOf, parseSkillAnnotation, mergeTodos, newClaims, markLoaded, actionableGap, workNote, footer, normText, pruneTodos, markCompleted, resolveItem, clipEvidence, redactSecrets, partText, gatherEvidence, sameItem, evidenceDigest, isBlockingCheck, judgeEnabled, ledgerVerdict, verificationPassed, shellEditPaths, editInfo };
+export const __test = { authoredGate, gateIsFallback, labelOf, parseSkillAnnotation, mergeTodos, newClaims, markLoaded, actionableGap, workNote, footer, normText, pruneTodos, markCompleted, resolveItem, clipEvidence, redactSecrets, partText, gatherEvidence, sameItem, evidenceDigest, isBlockingCheck, judgeEnabled, ledgerVerdict, verificationPassed, verificationKind, isProbeEvent, isBehavioralVerifyEvent, shellEditPaths, editInfo, CONTRADICTION_RE };

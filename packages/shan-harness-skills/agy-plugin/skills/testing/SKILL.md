@@ -1,6 +1,10 @@
 ---
 name: testing
 description: Universal testing framework (frontend + backend) — a meticulous run of any testing task with evidence discipline. Use when you need to test a feature/form/build/API/service, draft a test plan, run checks, perform exploratory or regression testing, or find defects. Use before claiming any change is done, or when a reported symptom may be broader than the one case.
+gate:
+  - test coverage and environment axes matching the changed surface were enumerated, explicitly marking untested environments and tool limitations
+  - behavioral checks exercising the changed surface (not compile or lint alone) ran with observed artifacts and control positives for negative cases
+  - any unexpected probe result or tool limitation was verified against the measuring instrument before drawing a product conclusion
 allowed-tools:
   - Read
   - Write

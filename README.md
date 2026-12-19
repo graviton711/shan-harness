@@ -26,6 +26,8 @@ The plugin keeps a per-session ledger of tool calls. At a completion claim (`tod
 | A file was edited, a verification command ran after it, and passed | Accepted |
 | A verification command ran only *before* the last edit, or failed | **Blocked** ("stale" or failed verification does not count) |
 | Only documentation/images/lockfiles were edited, or nothing was edited | Accepted |
+| A build/lint/typecheck command (`npm run build`, `tsc`, `eslint`) passed after an edit with no test or runtime probe | Accepted with an explicit `[build/lint only — runtime unverified]` honesty tag |
+| User reports a prior fix still fails ("still broken", "same error", etc.), then the agent patches blindly or only runs build/lint | **Blocked** (`repro:confirm`) until the agent investigates/reproduces first and verifies with a behavioral test or runtime probe |
 | `[skills: <id>]` is bound but that skill was never loaded, or no `[skills: ...]` annotation is on the item | **Blocked** until the annotation and skill load happen |
 
 Recognised edits: the `write`, `edit`, `multiedit`, `patch`, `apply_patch`, `write_file`, `edit_file`, and `str_replace_editor` tools, plus shell commands that write files (`>`, `>>`, `tee`, `sed -i`, `rm`, `mv`, `cp`, `touch`, `git apply`, `git checkout --`, `git restore`). Documentation paths (`.md`, `.mdx`, `.txt`, `.rst`), images, and lockfiles are ignored.
@@ -34,7 +36,7 @@ Recognised verification commands include `npm`/`pnpm`/`yarn`/`bun` `test`, `buil
 
 ### Optional judge (advisory)
 
-If `GEMINI_DECISION_API_KEY` (or `GEMINI_API_KEY` / `GOOGLE_API_KEY`, or `~/.config/opencode/.secrets/gemini-decision-key`) is set, the plugin also sends a clipped evidence digest to the Gemini Decisions API to grade semantic gate lines: the item's stated position, generic outcome checks, and `gate:` checklists authored in skills. Those verdicts are shown as notes and check states, but **only deterministic checks can block a completion claim** (the ledger check, the `[skills: ...]` annotation, and bound-skill loads). Sentinel `SHAN_JUDGE=off` disables the judge completely; with no key it is already off. Nothing is sent to Google unless a key is present.
+If `GEMINI_DECISION_API_KEY` (or `GEMINI_API_KEY` / `GOOGLE_API_KEY`, or `~/.config/opencode/.secrets/gemini-decision-key`) is set, the plugin also sends a clipped evidence digest to the Gemini Decisions API to grade semantic gate lines (the item's stated position, generic outcome checks, and `gate:` checklists authored in skills) and act as a hybrid fallback for indirect post-fix contradictions or ad-hoc repro scripts when the deterministic patterns do not match. Semantic gate verdicts remain advisory — only the ledger check, post-contradiction `repro:confirm`, the `[skills: ...]` annotation, and bound-skill loads can block a completion claim. Sentinel `SHAN_JUDGE=off` disables the judge completely; with no key it is already off. Nothing is sent to Google unless a key is present.
 
 ## How it works
 
@@ -54,9 +56,9 @@ The gate lines come from the item's own `[skills: id]` annotation (bindings and 
 - A non-zero bash exit is read from the tool's error status and from common `Exit code N` / failing-test markers in the output. A custom command that exits non-zero without any marker could be misread as passing; configure `SHAN_VERIFY_PATTERN` around commands whose output has an unambiguous status.
 - Only supports OpenCode 2 (tested against v2.6.4 API shape). It does not touch Claude Code, Codex, or Cursor.
 
-## Optional: 107-skill bundle
+## Optional: 109-skill bundle
 
-The former all-in-one installer, `AGENTS.md`, the `follow-through`/`temporal-context`/`skill-router` plugins, and 107 skills (software, brand, Blender, Three.js) are a separate opt-in package in [`packages/shan-harness-skills`](packages/shan-harness-skills/README.md). Those skills are largely curated third-party work — see [`packages/shan-harness-skills/CREDITS.md`](packages/shan-harness-skills/CREDITS.md) for provenance and licenses. They are not required for the guardrail and are not installed by `opencode plugin add shan-harness`.
+The former all-in-one installer, `AGENTS.md`, the `follow-through`/`temporal-context`/`skill-router` plugins, and 109 skills (software, debugging/pre-mortem, brand, Blender, Three.js) are a separate opt-in package in [`packages/shan-harness-skills`](packages/shan-harness-skills/README.md). Those skills are largely curated third-party work — see [`packages/shan-harness-skills/CREDITS.md`](packages/shan-harness-skills/CREDITS.md) for provenance and licenses. They are not required for the guardrail and are not installed by `opencode plugin add shan-harness`.
 
 ```bash
 npx --yes shan-harness-skills@2 install --target opencode
@@ -65,9 +67,9 @@ npx --yes shan-harness-skills@2 install --target opencode
 ## Verify it yourself
 
 ```bash
-npm test                  # 44 regression tests, no key or network needed
+npm test                  # regression tests, no key or network needed
 npm run demo              # replays a rejected "done" claim, runs a real 3-test npm suite, then accepts the next claim
-npm run eval              # runs the 8-scenario ledger matrix through the real plugin hooks
+npm run eval              # runs the 11-scenario ledger & contradiction matrix through the real plugin hooks
 npm run eval:live         # optional stock-vs-gated A/B through the real OpenCode CLI
 ```
 
