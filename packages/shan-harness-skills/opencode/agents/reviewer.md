@@ -1,6 +1,7 @@
 ---
 description: Fresh-context read-only reviewer for code diffs, design pre-mortems, and failed-fix re-diagnosis. Use when you want an unbiased critic without parent session confirmation bias.
 mode: subagent
+steps: 12
 permissions:
   - action: edit
     resource: "*"

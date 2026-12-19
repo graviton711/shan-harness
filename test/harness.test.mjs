@@ -927,6 +927,39 @@ test("work-state skips todowrite bootstrap on child subagent sessions (parentID)
   });
 });
 
+test("work-state injects a context-budget subagent hint after 6 read/search calls with 0 subagents and clears it once a subagent runs", async () => {
+  await withNoNetworkJudge(async () => {
+    const h = await createWorkStateHarness();
+    try {
+      const item = "Audit multi-module repo [skills: none]";
+      await writeTodos(h.todoAfter, h.sessionID, [{ content: item, status: "in_progress" }]);
+      for (let i = 1; i <= 5; i++) {
+        await recordToolCall(h, "read", { filePath: `src/mod${i}.js` }, { out: `// mod ${i}` });
+      }
+      const ctx5 = { sessionID: h.sessionID, messages: [{ id: "u1", role: "user", content: "audit repo" }] };
+      await h.hooks.session.context(ctx5);
+      const msg5 = ctx5.messages.at(-1)?.content?.[0]?.text ?? "";
+      assert.ok(!/Context budget/i.test(msg5), `5 reads must not trigger subagent nudge yet, got: ${msg5}`);
+
+      await recordToolCall(h, "grep", { pattern: "TODO" }, { out: "src/mod6.js:1" });
+      const ctx6 = { sessionID: h.sessionID, messages: [{ id: "u1", role: "user", content: "audit repo" }] };
+      await h.hooks.session.context(ctx6);
+      const msg6 = ctx6.messages.at(-1)?.content?.[0]?.text ?? "";
+      assert.match(msg6, /Context budget/i, `6th read/search with 0 subagents must trigger subagent hint, got: ${msg6}`);
+      assert.match(msg6, /subagent/i);
+
+      // Once a subagent runs, the hint must clear immediately
+      await recordToolCall(h, "subagent", { agent: "explore", description: "Scan remaining modules", prompt: "List exports" }, { out: "digest" });
+      const ctx7 = { sessionID: h.sessionID, messages: [{ id: "u1", role: "user", content: "audit repo" }] };
+      await h.hooks.session.context(ctx7);
+      const msg7 = ctx7.messages.at(-1)?.content?.[0]?.text ?? "";
+      assert.ok(!/Context budget/i.test(msg7), `subagent call must clear context-budget hint, got: ${msg7}`);
+    } finally {
+      await h.dispose();
+    }
+  });
+});
+
 // ---------------------------------------------------------------------------
 // 2. follow-through.js tests
 // ---------------------------------------------------------------------------

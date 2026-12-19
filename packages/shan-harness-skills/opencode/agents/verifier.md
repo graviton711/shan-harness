@@ -1,6 +1,7 @@
 ---
 description: Isolated read-only-on-source verifier for running test suites, bug reproductions, live probes, and stress checks without polluting the parent context with noisy logs.
 mode: subagent
+steps: 15
 permissions:
   - action: edit
     resource: "*"

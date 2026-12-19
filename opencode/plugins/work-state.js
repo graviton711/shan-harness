@@ -182,6 +182,9 @@ const BEHAVIORAL_VERIFY_RE = new RegExp(
 );
 const PROBE_TOOL_RE = /^(?:browse|.*browse.*|playwright.*|devtools.*|websearch|webfetch|search_web|execute|subagent|task|invoke_subagent)$/i;
 const RUNTIME_PROBE_TOOL_RE = /^(?:browse|.*browse.*|playwright.*|devtools.*|execute)$/i;
+const SUBAGENT_TOOL_RE = /^(?:subagent|task|invoke_subagent)$/i;
+const EXPLORE_TOOL_RE = /^(?:read|read_file|grep|glob|list|websearch|webfetch|search_web)$/i;
+const EXPLORE_NUDGE_THRESHOLD = 6;
 const CONTRADICTION_RE =
   /\b(?:still\s+(?:broken|fail(?:s|ing)?|buggy|happening|running\s+into|doesn'?t\s+work|not\s+working|the\s+same)|same\s+(?:error|bug|issue|problem)|not\s+fixed|didn'?t\s+fix|hasn'?t\s+fixed|nothing\s+(?:different|changed)|haven'?t\s+(?:found|knew|known)\s+the\s+root\s+cause)\b|(?:vẫn\s+(?:lỗi|bị|như\s+cũ|không\s+chạy)|chưa\s+(?:sửa\s+được|hết\s+lỗi))/iu;
 
@@ -404,6 +407,8 @@ function ledgerVerdict(events, { contradictedAt = 0, adHocVerifiedAt = 0 } = {})
   let failedSinceEdit = false;
   const editCounts = new Map();
   let repeatedEditPath = "";
+  let exploreCount = 0;
+  let usedSubagent = false;
 
   // Post-contradiction tracking: after the user reports a fix still fails,
   // require a probe/repro before patching and behavioral verification after.
@@ -415,6 +420,9 @@ function ledgerVerdict(events, { contradictedAt = 0, adHocVerifiedAt = 0 } = {})
 
   for (const event of Array.isArray(events) ? events : []) {
     if (!event || /^todowrite$/i.test(String(event.tool ?? ""))) continue;
+    const toolName = String(event.tool ?? "");
+    if (SUBAGENT_TOOL_RE.test(toolName)) usedSubagent = true;
+    else if (EXPLORE_TOOL_RE.test(toolName)) exploreCount++;
     const inContradiction = contradictedAt > 0 && (event.t ?? 0) >= contradictedAt;
     const edit = editInfo(event);
     if (edit.edit) {
@@ -434,6 +442,9 @@ function ledgerVerdict(events, { contradictedAt = 0, adHocVerifiedAt = 0 } = {})
         postEditProbes = [];
       }
       continue;
+    }
+    if (SHELL_TOOL_RE.test(toolName) && !isVerificationEvent(event)) {
+      exploreCount++;
     }
     if (inContradiction) {
       if (isProbeEvent(event)) sawProbe = true;
@@ -498,6 +509,8 @@ function ledgerVerdict(events, { contradictedAt = 0, adHocVerifiedAt = 0 } = {})
     lastEditAt,
     failedSinceEdit,
     repeatedEditPath,
+    exploreCount,
+    usedSubagent,
     contradictedAt,
     probedBeforeEdit,
     editedAfterContradiction,
@@ -1061,6 +1074,8 @@ async function resolveItem(ctx, item, state, sessionID) {
   const ledger = computeLedger(state, sessionID, item);
   item.verifyKind = ledger.verifyKind;
   item.repeatedEditPath = ledger.repeatedEditPath;
+  item.exploreCount = ledger.exploreCount;
+  item.usedSubagent = ledger.usedSubagent;
   const deterministic = { loaded, ledger };
   const sources = await skillSources(ctx, bound);
   const key = gateKeyOf(sources);
@@ -1344,10 +1359,14 @@ function workNote(state, item) {
   const repeat = item?.repeatedEditPath
     ? ` Repeated edits to ${item.repeatedEditPath}: re-check your root-cause hypothesis and test setup before patching again.`
     : "";
-  if (!gap && !repeat) return "";
+  const bloat =
+    !item?.usedSubagent && (item?.exploreCount ?? 0) >= EXPLORE_NUDGE_THRESHOLD
+      ? ` Context budget (${item.exploreCount} read/search calls in main session, 0 subagents): offload remaining multi-file exploration, independent parallel work, or noisy checks to subagents (explore/general/reviewer/verifier) returning compact digests.`
+      : "";
+  if (!gap && !repeat && !bloat) return "";
   const index = state.items.indexOf(item) + 1;
   if (!gap) {
-    return `<work-state>Item ${index}/${state.items.length} ·${repeat}</work-state>`;
+    return `<work-state>Item ${index}/${state.items.length} ·${repeat}${bloat}</work-state>`;
   }
   const where =
     gap.source === "item" || gap.id === "position:state" || gap.id === "skills:decide"
@@ -1355,7 +1374,7 @@ function workNote(state, item) {
       : /:load$/.test(String(gap.id ?? ""))
         ? "Call the skill tool (do not restate this)."
         : "Verify with tool calls (do not restate this).";
-  return `<work-state>Item ${index}/${state.items.length} · gate ${metCount(item)}/${item.checks.length} · next: ${clip(gap.text ?? gap.label, 240)}. ${where}${repeat}</work-state>`;
+  return `<work-state>Item ${index}/${state.items.length} · gate ${metCount(item)}/${item.checks.length} · next: ${clip(gap.text ?? gap.label, 240)}. ${where}${repeat}${bloat}</work-state>`;
 }
 
 function footer(state, item) {

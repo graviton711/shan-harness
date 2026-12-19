@@ -35,10 +35,12 @@ Every delegated brief must contain four items so the child succeeds in one pass:
 3. **Evidence bar:** exact command, check, or primary-source proof expected.
 4. **Return format:** concise digest (file paths + line numbers, findings in severity order, or pass/fail output) — never raw log dumps.
 
-## 3. Parallel fan-out rules
+## 3. Turn-1 fan-out and parallel writer isolation
 
-- Issue all independent subagent calls in the **same assistant turn**; sequential turns serialize execution.
-- Never let two parallel subagents edit the same file unless each runs in an isolated worktree/branch.
+- **Decompose before reading:** when a request spans >1 module, >5 files, or multiple independent questions/checks, split it in turn 1 and launch all independent subagents in the **same assistant turn** (OpenCode `subagent` tool `{agent, description, prompt}`; Antigravity `invoke_subagent`). Sequential turns serialize execution and waste wall-clock time.
+- **Disjoint files vs. worktree isolation:** read-only subagents (`explore`, `reviewer`, `verifier`) can run freely in parallel. For parallel writers in OpenCode (where `general` shares one working copy):
+  - If write scopes are strictly disjoint files with no shared build step, assign each worker its exact file list.
+  - If parallel writers may collide on shared files, lockfiles, or build/test outputs, isolate each writer in a temporary git worktree (`git worktree add .temp/wt-<slice> HEAD`), pass that absolute path as its working directory in the brief, merge or apply results back, run integrated verification, and clean up (`git worktree remove`). On Antigravity, set `Workspace: "share"` or `"branch"` instead.
 - Never nest subagents inside subagents; only the parent coordinates.
 
 ## 4. Integration and verification (parent owns the final check)
