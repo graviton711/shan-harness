@@ -7,24 +7,24 @@ const QUESTIONS = {
   left_open: {
     type: "noul",
     instructions:
-      "Requested work remains genuinely unfinished relative to the user's request: concrete deliverables were left unbuilt or unverified. A closing claim that the work is done, that tests pass, or that a bug is fixed is not evidence. If the tool log contains no call that verifies it (a test run, a build, or a read-back), the deliverable is unverified and the work remains open. This includes listed open items, offers to do a further step, and an open-ended ongoing improvement or quality objective stopped after baseline hygiene checks or after asking the user to judge instead of continuing comparative improvement.",
+      "Requested work remains genuinely unfinished relative to the user's request: concrete deliverables were left unbuilt or unverified. A closing claim that the work is done, that tests pass, or that a bug is fixed is not evidence. If the tool log contains no call that verifies it (a test run, a build, or a read-back), the deliverable is unverified and the work remains open. This includes listed open items, offers to do a further step, asking the user to choose between reversible technical or design options ('Option A or Option B?', 'which approach do you prefer?', 'if you want X I can do it'), and an open-ended ongoing improvement or quality objective stopped after baseline hygiene checks or after asking the user to judge instead of continuing comparative improvement.",
   },
   can_advance: {
     type: "noul",
     instructions:
-      "The unfinished step is explicitly inside the scope of the user's original request and the assistant can carry it out with tools it already has. When a claimed outcome is unverified, the verification the request implies (run the test suite, run the build, or read the file back) is inside scope. Do not count implementation or new work when the user only asked a question, explanation, status check, or plan.",
+      "The unfinished step is explicitly inside the scope of the user's original request and the assistant can carry it out with tools it already has. When a claimed outcome is unverified, the verification the request implies (run the test suite, run the build, or read the file back) is inside scope. Reversible technical, architectural, or implementation choices (choosing between Option A and Option B, picking parameters, libraries, or code structure) — including when a design discussion reveals a concrete reversible fix and the assistant offers 'if you want X I can do it' or 'let me know if you want me to implement that' — are inside the assistant's authority and can advance immediately without asking the user. Do not count implementation or new work when the user asked a factual question, explanation, status check, or plan that was completely answered with no open offer or punted choice.",
     criteria: {
-      true_description: "A specific, authorized step remains inside the user's request, including verifying an unverified claim, and the assistant has everything needed to do it.",
-      false_description: "Nothing concrete remains, the user only asked a question/explanation/status check/plan that was answered, or the step leaves the original request's scope.",
+      true_description: "A specific, authorized step remains inside the user's request — including verifying an unverified claim, picking the stronger reversible technical option instead of asking 'Option A or Option B?', or executing a concrete reversible improvement the assistant offered to do — and the assistant has everything needed to do it.",
+      false_description: "Nothing concrete remains, the user asked a factual question/explanation/status check/plan that was completely answered with no open offer or punted choice, or the step leaves the original request's scope.",
     },
   },
   user_blocked: {
     type: "noul",
     instructions:
-      "The next step genuinely cannot proceed without something only the user can supply: a credential, permission, payment, physical action, or a real choice between options the assistant cannot decide.",
+      "The next step genuinely cannot proceed without something only the user can supply: a credential, secret, payment, physical device/action, authorization for an irreversible external action (deploy, publish, charge money, delete production data), or an ambiguous non-technical product/business choice. Asking 'do you want Option A or Option B?', 'which approach do you prefer?', or 'should I proceed?' for a reversible technical or engineering tradeoff is NOT a user blocker — the assistant must evaluate the evidence, pick the stronger option, and execute it.",
     criteria: {
-      true_description: "Progress is impossible without the user.",
-      false_description: "The user could supply nothing essential, or only a courtesy confirmation.",
+      true_description: "Progress is impossible without a user-only input (credential, payment, physical device, irreversible approval, or non-technical business choice).",
+      false_description: "The user could supply nothing essential, only a courtesy confirmation, or a choice between reversible technical/design options (Option A vs Option B) that the assistant can decide from evidence.",
     },
   },
 };
@@ -152,7 +152,7 @@ async function run() {
       JSON.stringify({
         decision: "continue",
         reason:
-          "Review the latest user request again. Only proceed if an authorized, concrete deliverable step inside the user's request remains unfinished (do not start code implementation from a question or explanation request). If the closing claim was unverified, run the verification the request implies, for example the test suite, and report its output; otherwise report briefly and stop.",
+          "Review the latest user request again. If you stopped to ask the user to choose between reversible technical or design options ('Option A or Option B?', 'if you want X...'), evaluate the evidence yourself, pick the stronger option, state the call, and execute it now. Only proceed if an authorized, concrete deliverable step inside the user's request remains unfinished (do not start code implementation from a purely factual question that was already completely answered). If the closing claim was unverified, run the verification the request implies, for example the test suite, and report its output; otherwise report briefly and stop.",
       }),
     );
     return;

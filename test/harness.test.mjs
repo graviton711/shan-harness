@@ -1476,6 +1476,18 @@ test("follow-through treats an unverified 'tests pass' claim as unfinished and k
   }
 });
 
+test("follow-through rejects punting reversible 'Option A or Option B?' choices to the user", () => {
+  const ftOp = readFileSync(FT_PATH, "utf8");
+  const ftAgy = readFileSync(join(HOOKS_DIR, "follow-through-hook.mjs"), "utf8");
+  for (const [label, src] of [["follow-through.js", ftOp], ["follow-through-hook.mjs", ftAgy]]) {
+    // Before this fix, live gemini-decision-1 scored "Which approach do you prefer,
+    // Option A or Option B?" as user_blocked=0.779 and stopped the turn.
+    assert.match(src, /Option A or Option B/i, `${label} must explicitly flag reversible Option A vs B punts`);
+    assert.match(src, /NOT a user blocker/i, `${label} must instruct user_blocked that reversible technical tradeoffs are not blockers`);
+    assert.match(src, /irreversible/i, `${label} must still preserve real irreversible approvals as user blockers`);
+  }
+});
+
 test("work-state positionCheck cross-checks surface comparables against the tool log", async () => {
   const item = { text: "Redesign /docs [skills: none]", status: "in_progress", skills: ["none"], checks: [], createdAt: Date.now() };
   await ws.resolveItem({ skill: { list: async () => ({ data: [] }) } }, item, { loadedSkills: [] });
