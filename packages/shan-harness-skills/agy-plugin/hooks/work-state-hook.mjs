@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -184,16 +185,25 @@ async function run() {
   const bound = explicitNone ? [] : [...new Set([...tagged, ...loadedFromTurn])];
   const authored = bound.flatMap((id) => authoredGate(id));
 
-  // Periodic audit of authored gate lines (every >= 30s if not on cooldown)
+  // Periodic audit of authored gate lines with digest deduplication and
+  // exponential backoff (30s -> 60s -> 120s -> 240s when unmet count is flat).
   const key = cur.title;
-  const cached = state.audited[key] || { at: 0, unmet: [] };
+  const cached = state.audited[key] || { at: 0, unmet: [], gapMs: 30_000, digestHash: "" };
   const now = Date.now();
-  if (authored.length > 0 && now - cached.at >= 30_000 && now >= (state.cooldownUntil || 0)) {
+  const toolSummary = summarizeTranscriptTools(entries) || "- none";
+  const digestHash = createHash("sha1").update(authored.join("\n") + "\n" + toolSummary).digest("hex").slice(0, 12);
+  const gapMs = Number(cached.gapMs || 30_000);
+  if (
+    authored.length > 0 &&
+    digestHash !== cached.digestHash &&
+    now - cached.at >= gapMs &&
+    now >= (state.cooldownUntil || 0)
+  ) {
     const digest = [
       `ACTIVE STEP: ${cur.title}`,
       `SKILLS: ${bound.join(", ")}`,
       `RECENT TOOL CALLS:`,
-      summarizeTranscriptTools(entries) || "- none",
+      toolSummary,
     ].join("\n");
     const questions = Object.fromEntries(
       authored.map((text, idx) => [
@@ -210,7 +220,7 @@ async function run() {
     );
     const res = await askDecisions(digest, questions, 9000);
     if (!res.ok) {
-      if (res.reason === "http-429" || res.reason.startsWith("http-5")) {
+      if (res.reason === "http-429" || res.reason.startsWith("http-5") || res.reason === "shared-cooldown") {
         state.cooldownUntil = now + 30_000;
       }
       trace("work-state", `cid=${cid.slice(0, 8)} audit-skip reason=${res.reason}`);
@@ -220,10 +230,14 @@ async function run() {
         const score = Number(res.answers?.[`c${idx}`]?.noul ?? 0.5);
         if (score <= 0.3) unmet.push(text);
       });
-      state.audited[key] = { at: now, unmet };
+      const improved = cached.at > 0 && unmet.length < (cached.unmet?.length ?? Infinity);
+      const nextGap = improved ? 30_000 : Math.min(gapMs * 2, 240_000);
+      state.audited[key] = { at: now, unmet, gapMs: nextGap, digestHash };
       cached.at = now;
       cached.unmet = unmet;
-      trace("work-state", `cid=${cid.slice(0, 8)} audit authored=${authored.length} unmet=${unmet.length}`);
+      cached.gapMs = nextGap;
+      cached.digestHash = digestHash;
+      trace("work-state", `cid=${cid.slice(0, 8)} audit authored=${authored.length} unmet=${unmet.length} nextGap=${nextGap / 1000}s`);
     }
   }
 

@@ -1,4 +1,4 @@
-import { appendFileSync, readFileSync } from "node:fs"
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -6,6 +6,7 @@ const SOURCE = "user.follow-through"
 const REVIEW_TIMEOUT_MS = 25_000
 const GOAL_RPC = { id: "opencode.goal", methods: { get: {} }, events: {} }
 const TRACE_FILE = join(tmpdir(), "follow-through.log")
+const SHARED_BACKOFF_FILE = join(tmpdir(), "shan-decision-backoff.json")
 
 // Every decision lands here, so the gate can be judged from real data.
 function trace(line) {
@@ -109,11 +110,30 @@ function decisionInput(user, last, tools) {
   ].join("\n")
 }
 
+function readSharedBackoff() {
+  try {
+    return Number(JSON.parse(readFileSync(SHARED_BACKOFF_FILE, "utf8"))?.until ?? 0) || 0
+  } catch {
+    return 0
+  }
+}
+
+function writeSharedBackoff(until, key) {
+  if (!key || /^test-/i.test(key)) return
+  try {
+    writeFileSync(SHARED_BACKOFF_FILE, JSON.stringify({ until }) + "\n", "utf8")
+  } catch {}
+}
+
 // true = continue, false = stop, null = could not decide (leave the turn intact).
 export async function shouldContinue(user, last, tools, signal, label = "?") {
   const key = decisionKey()
   if (!key) {
     trace(`[${String(label).slice(0, 13)}] no decision key`)
+    return null
+  }
+  if (!/^test-/i.test(key) && Date.now() < readSharedBackoff()) {
+    trace(`[${String(label).slice(0, 13)}] decisions shared cooldown`)
     return null
   }
   const payload = JSON.stringify({
@@ -131,6 +151,7 @@ export async function shouldContinue(user, last, tools, signal, label = "?") {
         signal,
       })
       if (response.status !== 429 || attempt === 1) break
+      writeSharedBackoff(Date.now() + 30_000, key)
       trace(`[${String(label).slice(0, 13)}] decisions http 429, retrying in 7s`)
       if (signal?.aborted) throw new Error("aborted")
       await new Promise((resolve, reject) => {
@@ -146,6 +167,7 @@ export async function shouldContinue(user, last, tools, signal, label = "?") {
       })
     }
     if (!response.ok) {
+      if (response.status === 429 || response.status >= 500) writeSharedBackoff(Date.now() + 30_000, key)
       trace(`[${String(label).slice(0, 13)}] decisions http ${response.status}`)
       return null
     }

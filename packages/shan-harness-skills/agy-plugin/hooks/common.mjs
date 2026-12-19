@@ -16,6 +16,22 @@ import { dirname, join } from "node:path";
 
 const DECISION_URL = "https://generativelanguage.googleapis.com/v1beta/decisions";
 const DECISION_MODEL = "gemini-decision-1";
+const SHARED_BACKOFF_FILE = join(tmpdir(), "shan-decision-backoff.json");
+
+function readSharedBackoff() {
+  try {
+    return Number(JSON.parse(readFileSync(SHARED_BACKOFF_FILE, "utf8"))?.until ?? 0) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeSharedBackoff(until, key) {
+  if (!key || /^test-/i.test(key)) return;
+  try {
+    writeFileSync(SHARED_BACKOFF_FILE, JSON.stringify({ until }) + "\n", "utf8");
+  } catch {}
+}
 
 export function readStdinJson() {
   try {
@@ -68,6 +84,9 @@ export function resolveTimeZone() {
 export async function askDecisions(input, questions, timeoutMs = 8000) {
   const key = decisionKey();
   if (!key) return { ok: false, reason: "no-key" };
+  if (!/^test-/i.test(key) && Date.now() < readSharedBackoff()) {
+    return { ok: false, reason: "shared-cooldown" };
+  }
   const payload = JSON.stringify({ model: DECISION_MODEL, input, questions });
   const deadline = Date.now() + timeoutMs;
   try {
@@ -82,11 +101,15 @@ export async function askDecisions(input, questions, timeoutMs = 8000) {
         signal: AbortSignal.timeout(remaining),
       });
       if (res.status !== 429 || attempt === 1) break;
+      writeSharedBackoff(Date.now() + 30_000, key);
       const waitMs = Math.min(4000, deadline - Date.now() - 1500);
       if (waitMs <= 0) break;
       await new Promise((r) => setTimeout(r, waitMs));
     }
-    if (!res.ok) return { ok: false, reason: `http-${res.status}` };
+    if (!res.ok) {
+      if (res.status === 429 || res.status >= 500) writeSharedBackoff(Date.now() + 30_000, key);
+      return { ok: false, reason: `http-${res.status}` };
+    }
     const body = await res.json();
     return { ok: true, answers: body.answers ?? {} };
   } catch (err) {

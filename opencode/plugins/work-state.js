@@ -28,7 +28,7 @@
 //   session.hook("experimental.idle") refresh the ledger; optional advisory audit
 //
 // Trace: %TEMP%/work-state.log
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,17 +36,20 @@ import { join } from "node:path";
 const SOURCE = "user.work-state";
 const TRACE_FILE = join(tmpdir(), "work-state.log");
 const EVENT_DIR = join(tmpdir(), "work-state-events");
+const SHARED_BACKOFF_FILE = join(tmpdir(), "shan-decision-backoff.json");
 const DECISION_URL = "https://generativelanguage.googleapis.com/v1beta/decisions";
 const DECISION_MODEL = "gemini-decision-1";
 const DECISION_KEY_FILE = join(homedir(), ".config", "opencode", ".secrets", "gemini-decision-key");
 const MAX_CHECKS = 16;
-const AUDIT_MIN_MS = 20_000;
-const AUDIT_EVENTS = 5;
+const AUDIT_MIN_MS = 60_000;
+const AUDIT_EVENTS = 10;
 // Bump when the gate rules change: the cache key and every derived gate
 // include it, so a changed rule re-derives instead of judging stale criteria.
 const GATE_VERSION = "7";
-const LOG_HEAD = 15;
-const LOG_TAIL = 45;
+const LOG_HEAD = 8;
+const LOG_TAIL = 22;
+const INDEX_HEAD = 30;
+const INDEX_TAIL = 90;
 
 const trace = (line) => {
   try {
@@ -622,10 +625,19 @@ function computeLedger(state, sessionID, item) {
   return ledgerVerdict(events, { contradictedAt, adHocVerifiedAt });
 }
 
+const NON_CONTRADICTION_RE =
+  /^(?:ok(?:ay)?|yes|yep|yeah|sure|thanks|thank you|thx|ty|lgtm|looks good|sounds good|good|great|nice|cool|continue|go ahead|proceed|do it|commit(?: and push)?|push|ship it|next|done|được|tiếp tục|làm đi|ok bạn)[.!,\s]*$/iu;
+
 // Hybrid semantic fallback (only invoked when judgeEnabled() is true and
 // deterministic regexes did not already decide). Stays 0-network offline.
 async function classifyContradiction(userText, priorAssistantText) {
   if (!judgeEnabled()) return false;
+  const trimmed = String(userText ?? "").trim();
+  if (!trimmed || trimmed.length > 320 || NON_CONTRADICTION_RE.test(trimmed)) return false;
+  // Skip obvious pure gratitude / commit-push commands even with short qualifiers
+  if (/^(?:thanks|thank you|ok(?:ay)?|yes|yeah|sure|great|nice)[,.\s]+(?:commit|push|continue|go ahead|do it|looks good|next)\b/iu.test(trimmed)) {
+    return false;
+  }
   const input = [
     "PRIOR ASSISTANT MESSAGE:",
     clip(priorAssistantText || "(prior work completed)", 1200),
@@ -700,6 +712,22 @@ const ASK_MIN_GAP_MS = 10_000;
 let apiBackoffUntil = 0;
 let lastAskAt = 0;
 
+function readSharedBackoff() {
+  try {
+    const data = JSON.parse(readFileSync(SHARED_BACKOFF_FILE, "utf8"));
+    return Number(data?.until ?? 0) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeSharedBackoff(until, key) {
+  if (!key || /^test-/i.test(key)) return;
+  try {
+    writeFileSync(SHARED_BACKOFF_FILE, JSON.stringify({ until }) + "\n", "utf8");
+  } catch {}
+}
+
 // One request, many typed questions. The model returns labels and
 // probabilities, never prose, so nothing here parses a judgement.
 async function ask(input, questions, { bypassGap = false } = {}) {
@@ -707,18 +735,19 @@ async function ask(input, questions, { bypassGap = false } = {}) {
     trace("decision disabled");
     return null;
   }
+  const key = decisionKey();
+  if (!key) {
+    trace("decision no-key");
+    return null;
+  }
   const now = Date.now();
-  if (now < apiBackoffUntil) {
+  const sharedUntil = /^test-/i.test(key) ? 0 : readSharedBackoff();
+  if (now < Math.max(apiBackoffUntil, sharedUntil)) {
     trace("decision cooldown");
     return null;
   }
   if (!bypassGap && now - lastAskAt < ASK_MIN_GAP_MS) {
     trace("decision min-gap");
-    return null;
-  }
-  const key = decisionKey();
-  if (!key) {
-    trace("decision no-key");
     return null;
   }
   lastAskAt = now;
@@ -732,6 +761,7 @@ async function ask(input, questions, { bypassGap = false } = {}) {
     if (!response.ok) {
       if (response.status === 429 || response.status >= 500) {
         apiBackoffUntil = Date.now() + 30_000;
+        writeSharedBackoff(apiBackoffUntil, key);
       }
       trace("decision http " + response.status);
       return null;
@@ -1564,14 +1594,19 @@ async function gatherEvidence(ctx, sessionID, state, since) {
 }
 
 function evidenceDigest(item, checks, merged) {
-  // The detail sample is bounded, but the index is not: an item older than the
-  // tail would otherwise be judged on a window that no longer contains the call
-  // that did its work. One line per call lets the judge find the artifact even
-  // when its full input and output were clipped out.
+  // Bound both the index and sampled detail so Decisions API payloads stay
+  // compact (~4-12 KB) instead of bloating to 50+ KB in long sessions.
   const log = sampleLog(merged);
-  const index = merged.map(
+  const indexed =
+    merged.length <= INDEX_HEAD + INDEX_TAIL
+      ? merged
+      : [...merged.slice(0, INDEX_HEAD), ...merged.slice(-INDEX_TAIL)];
+  const index = indexed.map(
     (event) => `- ${new Date(event.t).toISOString().slice(11, 19)} ${event.tool}${event.skill ? `(${event.skill})` : ""} ${event.ok ? "ok" : "failed"} ${clip(event.input, 70)}`,
   );
+  if (merged.length > indexed.length) {
+    index.splice(INDEX_HEAD, 0, `- … (${merged.length - indexed.length} middle calls omitted)`);
+  }
   return [
     `TODO ITEM: ${item.text}`,
     `SKILLS: ${item.skills?.join(", ") || "none"}`,
@@ -1586,7 +1621,7 @@ function evidenceDigest(item, checks, merged) {
     "DETAIL FOR THE SAMPLED CALLS (inputs and results):",
     ...log.map(
       (event) =>
-        `- ${new Date(event.t).toISOString().slice(11, 19)} ${event.tool}${event.skill ? `(${event.skill})` : ""} ${event.ok ? "ok" : "failed"}\n  in: ${event.input}\n  out: ${event.out}`,
+        `- ${new Date(event.t).toISOString().slice(11, 19)} ${event.tool}${event.skill ? `(${event.skill})` : ""} ${event.ok ? "ok" : "failed"}\n  in: ${clip(event.input, 180)}\n  out: ${clip(event.out, 300)}`,
     ),
   ].join("\n");
 }
@@ -1651,12 +1686,14 @@ async function audit(ctx, sessionID, state, item, reason) {
   if (!merged.length) return "no-evidence";
 
   const digest = evidenceDigest(item, open, merged);
-  try {
-    appendFileSync(
-      join(tmpdir(), "work-state-audit.log"),
-      `\n--- ${new Date().toISOString()} ${sessionID} ${reason} window=${windowSince} events=${merged.length} ---\n${digest}\n`,
-    );
-  } catch {}
+  if (process.env.SHAN_DEBUG_AUDIT === "1") {
+    try {
+      appendFileSync(
+        join(tmpdir(), "work-state-audit.log"),
+        `\n--- ${new Date().toISOString()} ${sessionID} ${reason} window=${windowSince} events=${merged.length} ---\n${digest}\n`,
+      );
+    } catch {}
+  }
 
   state.lastAudit = Date.now();
   const scores = await judgeChecks(open, digest, { bypassGap: reason === "claim" });
@@ -1665,12 +1702,11 @@ async function audit(ctx, sessionID, state, item, reason) {
   if (windowSince > 0 && !item.windowWidened) {
     const failing = open.filter((check) => (scores.get(check.id) ?? 1) < 0.7);
     if (failing.length) {
-      // One session pass per item, not one per failing audit: the pre-creation
-      // evidence does not change, and a second pass on every cadence would
-      // double the judgement calls and push the decision model into 429s.
+      // One session pass per item, and ONLY when widening actually adds earlier
+      // events; re-sending the exact same event list burns quota and triggers 429s.
       item.windowWidened = true;
       const all = await gatherEvidence(ctx, sessionID, state, 0);
-      if (all.length) {
+      if (all.length > merged.length) {
         trace(`[${tag(sessionID)}] audit-recheck window=${windowSince} failing=${failing.length} sessionEvents=${all.length}`);
         const retry = await judgeChecks(failing, evidenceDigest(item, failing, all), { bypassGap: true });
         if (retry) for (const check of failing) if (retry.has(check.id)) scores.set(check.id, retry.get(check.id));
@@ -2002,7 +2038,9 @@ export default {
       }),
     );
 
-    // On idle: a final audit while the turn is closed.
+    // On idle: refresh the deterministic ledger only (offline, 0 API calls).
+    // Skipping the advisory judge at idle prevents simultaneous 2-request
+    // collisions with follow-through.js on the shared Gemini Decisions API key.
     registrations.push(
       await ctx.session.hook("experimental.idle", async ({ sessionID, background }) => {
         if (background?.some((job) => job.sessionID === sessionID && job.kind !== "shell")) return;
@@ -2016,10 +2054,6 @@ export default {
             if (await resolveItem(ctx, item, state, sessionID)) {
               await save(ctx, sessionID, state);
             }
-            if (!item.checks?.length) return;
-            if (!judgeEnabled()) return;
-            if (Date.now() - (state.lastAudit || 0) < 5_000) return;
-            await audit(ctx, sessionID, state, item, "idle");
           });
         } catch (error) {
           trace(`[${tag(sessionID)}] error idle ${String(error).slice(0, 120)}`);

@@ -820,6 +820,68 @@ test("work-state hybrid decision model detects indirect contradiction and verifi
   }
 });
 
+test("work-state decision efficiency: skips redundant recheck when window adds no events, skips idle fetch, and skips obvious non-contradictions", async () => {
+  const savedJudge = process.env.SHAN_JUDGE;
+  const savedKey = process.env.GEMINI_DECISION_API_KEY;
+  const originalFetch = globalThis.fetch;
+  process.env.SHAN_JUDGE = "on";
+  process.env.GEMINI_DECISION_API_KEY = "test-fake-key";
+  let fetchCalls = 0;
+  const asked = [];
+  globalThis.fetch = async (_url, init) => {
+    fetchCalls++;
+    const body = JSON.parse(init.body);
+    asked.push(Object.keys(body.questions ?? {}));
+    const answers = Object.fromEntries(Object.keys(body.questions ?? {}).map((k) => [k, { noul: 0.1 }]));
+    return { ok: true, status: 200, json: async () => ({ answers }) };
+  };
+  const h = await createWorkStateHarness();
+  try {
+    const item = "Check file contents [skills: none]";
+    await writeTodos(h.todoAfter, h.sessionID, [{ content: item, status: "in_progress" }]);
+    await recordToolCall(h, "read", { filePath: "src/a.js" }, { out: "const a = 1;" });
+
+    // Claim with failing advisory scores and ZERO pre-creation events -> must NOT make a 2nd identical recheck fetch
+    await writeTodos(h.todoAfter, h.sessionID, [{ content: item, status: "completed" }]);
+    assert.equal(fetchCalls, 1, `widening window with zero new events must not fire a 2nd fetch, got ${fetchCalls}`);
+
+    // Idle hook must NOT call the decision API (avoid colliding with follow-through at idle)
+    const item2 = "Open item during idle [skills: none]";
+    await writeTodos(h.todoAfter, h.sessionID, [{ content: item2, status: "in_progress" }]);
+    await recordToolCall(h, "read", { filePath: "src/b.js" }, { out: "const b = 2;" });
+    const beforeIdle = fetchCalls;
+    await h.idleHook({ sessionID: h.sessionID, background: undefined });
+    assert.equal(fetchCalls, beforeIdle, "idle hook must refresh deterministic ledger only and not hit Decisions API");
+
+    // Obvious approvals/continuations after prior work must NOT call classifyContradiction
+    const beforeMsgs = fetchCalls;
+    await h.hooks.session.context({
+      sessionID: h.sessionID,
+      messages: [
+        { id: "u1", role: "user", content: "Check file" },
+        { id: "a1", role: "assistant", content: "Done." },
+        { id: "u2", role: "user", content: "thanks, commit and push" },
+      ],
+    });
+    await h.hooks.session.context({
+      sessionID: h.sessionID,
+      messages: [
+        { id: "u2", role: "user", content: "thanks, commit and push" },
+        { id: "a2", role: "assistant", content: "Committed." },
+        { id: "u3", role: "user", content: "ok continue" },
+      ],
+    });
+    assert.equal(fetchCalls, beforeMsgs, `obvious approvals must not spend contradiction API calls, asked=${JSON.stringify(asked)}`);
+  } finally {
+    await h.dispose();
+    globalThis.fetch = originalFetch;
+    if (savedJudge === undefined) delete process.env.SHAN_JUDGE;
+    else process.env.SHAN_JUDGE = savedJudge;
+    if (savedKey === undefined) delete process.env.GEMINI_DECISION_API_KEY;
+    else process.env.GEMINI_DECISION_API_KEY = savedKey;
+  }
+});
+
 // ---------------------------------------------------------------------------
 // 2. follow-through.js tests
 // ---------------------------------------------------------------------------
