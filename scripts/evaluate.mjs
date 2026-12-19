@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Deterministic stock-vs-gated evaluation matrix for shan-harness.
 //
-// Replays 8 scenarios through the real root plugin hooks with a mock OpenCode 2
+// Replays 12 scenarios through the real root plugin hooks with a mock OpenCode 2
 // context. Each scenario records a claim in stock OpenCode (where todowrite
 // accepts a completed status unconditionally) and under the gated plugin. The
 // run is key-free and offline: the optional judge is disabled (SHAN_JUDGE=off),
@@ -318,6 +318,18 @@ const scenarios = [
       await h.start(ITEM_EDIT);
       await h.record("edit", { filePath: "src/calc.js", oldString: "+", newString: "-" });
       await h.record("shell", { command: "npm run build" }, { out: "built ok" });
+      return [await h.claim(ITEM_EDIT)];
+    },
+  },
+  {
+    name: "ephemeral probe scripts in .visual-ratchet/ and .scratch/ do not invalidate verification",
+    expect: [{ accepted: true, openBlocking: [], storedStatus: "completed" }],
+    async run(h) {
+      await h.start(ITEM_EDIT);
+      await h.record("edit", { filePath: "src/calc.js", oldString: "+", newString: "-" });
+      await h.record("shell", { command: "npm test" }, { out: "# tests 3\n# pass 3\n# fail 0" });
+      await h.record("write", { filePath: ".visual-ratchet/r1/capture.mjs", content: "console.log('shot')" });
+      await h.record("write", { filePath: ".scratch/probe.mjs", content: "console.log('probe')" });
       return [await h.claim(ITEM_EDIT)];
     },
   },

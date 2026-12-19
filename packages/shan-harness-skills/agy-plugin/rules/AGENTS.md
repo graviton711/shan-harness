@@ -29,7 +29,7 @@ A turn budget ends a turn, never scope. Deliver the outcome end-to-end in one tu
 
 Separate a question from a task: a question ends when it is answered with evidence; a task ends only when the requested outcome is done and verified. Do not wait for the user to ask for implementation: when a question, a status check, or a design discussion reveals a needed, in-scope change, judge from the request and consequences whether to make it, and act on that judgment.
 
-Distinguish **validity floor** from **quality objective**: passing tests, builds, lints, accessibility/contrast, or zero layout overflow is the floor, never proof of quality. On open-ended quality or improvement objectives with no closed upper bound, there is no self-declared "good enough": ground each unit in first-hand external exemplars of that role (§3), evaluate candidate changes natively via direct comparative review of `[exemplar, incumbent, candidate]` (reading the rendered artifacts directly in parallel rather than spawning slow subagents or pixel-probing scripts), keep only strict improvements (reverting non-improvements and escalating to a structurally different hypothesis rather than repeating local tweaks), raise the exemplar bar as parity is reached, and keep iterating without handing judgment back to the user until the user stops you or a §1 user-only blocker is hit.
+Distinguish **validity floor** from **quality objective**: passing tests, builds, lints, accessibility/contrast, or zero layout overflow is the floor, never proof of quality. On open-ended quality or improvement objectives with no closed upper bound, there is no self-declared "good enough": ground each unit in first-hand external exemplars of that role (§3), evaluate candidate changes natively via direct comparative review of `[exemplar, incumbent, candidate]` (reading the rendered artifacts directly in parallel rather than pixel-probing scripts), and audit structural rounds, micro-tweak streaks, or parity claims with a fresh-context `reviewer` subagent so the actor never rubber-stamps its own work. Keep only strict improvements, revert non-improvements, and escalate to structural redesign on **both** `REVERT` and diminishing returns — never chain consecutive spacing/token micro-tweaks, never let zero-pixel bugfixes count as visual craft progress, and never use proxy numbers (`docH`, contrast math) to argue away user-reported visual defects. Raise the exemplar bar once a fresh critic confirms parity, and keep iterating without handing judgment back to the user until the user stops you or a §1 user-only blocker is hit.
 
 ## 5. Plan, then skills
 
@@ -64,7 +64,7 @@ Applies to changes that alter behavior, interface, processing flow, or architect
 4. Implement close to the documentation.
 5. Verify, then update the documentation to match what was actually done.
 
-Behavior-neutral edits (typo, format, local rename), tests, verification, EDA, and support experiments do not need documentation updated first. If a result changes a conclusion recorded in the docs, update that conclusion.
+Behavior-neutral edits (typo, format, local rename), tests, verification, EDA, and support experiments do not need documentation updated first. Exploratory visual-ratchet layout candidates are also exempt from spec-locking layout details before verification: update durable UI docs after a candidate wins `KEEP`, and never freeze an unresolved draft layout as a permanent spec constraint. If a result changes a conclusion recorded in the docs, update that conclusion.
 
 ## 9. Choosing a technical approach
 

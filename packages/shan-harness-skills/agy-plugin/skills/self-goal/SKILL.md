@@ -66,6 +66,8 @@ Do not ask what to do next. Do not restate the whole plan.
 
 Rules for the loop:
 - Respect the goal's termination contract: stop a closed-acceptance goal once acceptance is verified (or any budget the user set is spent); keep an unbounded ongoing ratchet goal running until stopped by the user, requiring every kept round to land a verified comparative improvement over the incumbent rather than spinning on identical retries.
+- On mixed goals (e.g., "improve UI and fix bugs"), separate **visual craft** slices from **functional/bugfix** slices so binary-verifiable bugfixes do not crowd out visual redesign; never log zero-pixel bugfix slices as visual-ratchet progress.
+- Break diminishing-return micro-tweak streaks: never chain consecutive spacing/padding/token trims when a structural gap to the exemplar remains; escalate to layout/component redesign and audit with a fresh-context `reviewer` subagent.
 - If the session model cannot read images, visual verification must still happen through extracted evidence (`document.body.innerText`, computed styles, mojibake check on served text), and the report must say which surfaces were verified this way. If a vision-capable model is configured, switch to it for the screenshot step instead of skipping the look.
 - The loop reports, it does not chat. No "continuing" messages to the user unless a real blocker appears.
 - One automation per goal. Delete it when the goal completes or the user says stop.
@@ -78,5 +80,5 @@ The `/goal` reviewer only exists inside that client feature. Without it, the age
 
 - Goal file with no observable acceptance or comparative ratchet criterion: the loop either stops on a false claim or churns without improving.
 - Progress log that records intentions instead of evidence: the next run repeats work or trusts a lie.
-- Unratcheted looping: retrying rejected local edits without reverting or changing structural scale burns tokens without progress.
+- Unratcheted looping or micro-tweak churn: retrying rejected local edits, or chaining safe 2–8px spacing/token `KEEP`s and zero-pixel bugfixes while leaving an ugly layout untouched, burns tokens without closing the real gap.
 - Arming the loop before the first slice works: the automation inherits an empty plan and spins.

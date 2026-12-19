@@ -473,8 +473,10 @@ test("work-state deterministic key-free gate ignores docs/images/lockfiles and c
       await recordToolCall(docsHarness, "shell", { command: "node probe.mjs *> probe.log" }, { out: "ok" });
       await recordToolCall(docsHarness, "shell", { command: "node -e 'console.log([1,2].map(x=>x+1))'" }, { out: "[ 2, 3 ]" });
       await recordToolCall(docsHarness, "write", { filePath: ".temp/scratch-probe.mjs", content: "console.log(1)" });
+      await recordToolCall(docsHarness, "write", { filePath: ".visual-ratchet/r128/capture-overview.mjs", content: "console.log(2)" });
+      await recordToolCall(docsHarness, "write", { filePath: ".scratch/check.mjs", content: "console.log(3)" });
       const accepted = await writeTodos(docsHarness.todoAfter, docsHarness.sessionID, [{ content: text, status: "completed" }]);
-      assert.ok(!/NOT complete/.test(accepted.result.content), `docs/images/lockfiles/logs/temp need no verification, got: ${accepted.result.content}`);
+      assert.ok(!/NOT complete/.test(accepted.result.content), `docs/images/lockfiles/logs/temp/ratchet-probes need no verification, got: ${accepted.result.content}`);
     } finally {
       await docsHarness.dispose();
     }
@@ -740,7 +742,7 @@ test("work-state contradiction gate blocks blind re-patch and build-only after u
   });
 });
 
-test("work-state repeated-edit hint surfaces in context after 3 edits to the same source file", async () => {
+test("work-state repeated-edit hint surfaces after 3 unverified edits and clears after passing verification or git commit", async () => {
   await withNoNetworkJudge(async () => {
     const h = await createWorkStateHarness();
     try {
@@ -753,6 +755,23 @@ test("work-state repeated-edit hint surfaces in context after 3 edits to the sam
       await h.hooks.session.context(ctxEvent);
       const injected = ctxEvent.messages.at(-1)?.content?.[0]?.text ?? "";
       assert.match(injected, /repeated edits to src\/parser\.js/i, `expected repeated-edit hint in context, got: ${injected}`);
+
+      // Passing verification clears the stale repeated-edit warning
+      await recordToolCall(h, "shell", { command: "npm test" }, { out: "# pass 3\n# fail 0" });
+      const ctxAfterPass = { sessionID: h.sessionID, messages: [{ id: "u1", role: "user", content: "fix parser" }] };
+      await h.hooks.session.context(ctxAfterPass);
+      const injectedAfterPass = ctxAfterPass.messages.at(-1)?.content?.[0]?.text ?? "";
+      assert.doesNotMatch(injectedAfterPass, /repeated edits to src\/parser\.js/i, `passing verification must clear repeated-edit hint, got: ${injectedAfterPass}`);
+
+      // Another 3 edits then a passing git commit also clears repeated-edit thrashing
+      await recordToolCall(h, "edit", { filePath: "src/parser.js", oldString: "4", newString: "5" });
+      await recordToolCall(h, "edit", { filePath: "src/parser.js", oldString: "5", newString: "6" });
+      await recordToolCall(h, "edit", { filePath: "src/parser.js", oldString: "6", newString: "7" });
+      await recordToolCall(h, "shell", { command: 'git commit -m "Fix parser"' }, { out: "[main abc1234] Fix parser" });
+      const ctxAfterCommit = { sessionID: h.sessionID, messages: [{ id: "u1", role: "user", content: "fix parser" }] };
+      await h.hooks.session.context(ctxAfterCommit);
+      const injectedAfterCommit = ctxAfterCommit.messages.at(-1)?.content?.[0]?.text ?? "";
+      assert.doesNotMatch(injectedAfterCommit, /repeated edits to src\/parser\.js/i, `passing git commit must clear repeated-edit hint, got: ${injectedAfterCommit}`);
     } finally {
       await h.dispose();
     }
@@ -1567,7 +1586,7 @@ test("shan-harness CLI: resolveAgentsSource does not hardcode ../Girder/AGENTS.m
 // 6. Benchmark ratchet, visual-ratchet skill, AGENTS.md, follow-through, self-goal
 // ---------------------------------------------------------------------------
 
-test("visual-ratchet replaces redesign-from-reference with 4 authored gate lines and no hardcoded brands", () => {
+test("visual-ratchet enforces 6 authored gates, fresh-context critic, anti-micro-tweak escalation, and no hardcoded brands", () => {
   const oldPath = join(AGY_DIR, "skills", "redesign-from-reference", "SKILL.md");
   const newPath = join(AGY_DIR, "skills", "visual-ratchet", "SKILL.md");
   assert.equal(existsSync(oldPath), false, "redesign-from-reference must be removed to avoid routing overlap");
@@ -1575,12 +1594,16 @@ test("visual-ratchet replaces redesign-from-reference with 4 authored gate lines
 
   const content = readFileSync(newPath, "utf8");
   const gate = ws.authoredGate(content);
-  assert.equal(gate.length, 4, `expected 4 authored gate criteria, got ${gate.length}: ${JSON.stringify(gate)}`);
+  assert.equal(gate.length, 6, `expected 6 authored gate criteria, got ${gate.length}: ${JSON.stringify(gate)}`);
   assert.ok(!/cloudflare|vercel|stripe|linear|mintlify|raycast|awwwards|refulgent/i.test(content), "visual-ratchet must stay domain-agnostic (no hardcoded brands)");
   assert.ok(/two-turn|prior turn/i.test(content), "visual-ratchet must enforce two-turn read-before-verdict invariant");
   assert.ok(/tokens\.json/i.test(content) && /mobile/i.test(content), "visual-ratchet must require desktop+mobile and computed tokens.json inspection");
   assert.ok(!/stitch-compare/i.test(content), "visual-ratchet must use native multi-image reading, not a custom PNG stitcher");
-  assert.ok(!/spawn an isolated/i.test(content), "visual-ratchet must run comparative review natively without spawning subagents");
+  assert.ok(/fresh-context.*reviewer|reviewer.*subagent/i.test(content), "visual-ratchet must require fresh-context reviewer critique to prevent self-grading");
+  assert.ok(/at most 1 consecutive.*Micro|consecutive.*Micro.*Structural/i.test(content), "visual-ratchet must cap consecutive micro-tweak rounds and escalate structurally");
+  assert.ok(/zero-pixel|functional bugfix/i.test(content), "visual-ratchet must separate zero-pixel functional bugfixes from visual rounds");
+  assert.ok(/proxy numbers|pixel-math/i.test(content), "visual-ratchet must forbid substituting proxy numbers for visual craft");
+  assert.ok(/spec-lock/i.test(content), "visual-ratchet must exempt draft layouts from spec-locking before KEEP");
 });
 
 test("AGENTS.md parity and universal validity-floor vs comparative-ratchet law", () => {
@@ -1588,14 +1611,26 @@ test("AGENTS.md parity and universal validity-floor vs comparative-ratchet law",
   const agyAgents = readFileSync(join(AGY_DIR, "rules", "AGENTS.md"), "utf8");
   assert.equal(opAgents, agyAgents, "opencode/AGENTS.md and agy-plugin/rules/AGENTS.md must stay identical");
   assert.ok(/validity floor|floor, never/i.test(opAgents), "AGENTS.md must distinguish validity floor from quality objective");
-  assert.ok(/natively via direct comparative review/i.test(opAgents), "AGENTS.md must require native direct comparative review without subagents");
-  assert.ok(!/cloudflare|vercel|stripe|linear/i.test(opAgents), "AGENTS.md must remain domain-agnostic");
+  assert.ok(/natively via direct comparative review/i.test(opAgents), "AGENTS.md must require native direct comparative review");
+  assert.ok(/fresh-context `reviewer` subagent/i.test(opAgents), "AGENTS.md must require fresh-context reviewer audits on major visual rounds");
+  assert.ok(/diminishing returns/i.test(opAgents), "AGENTS.md must trigger structural escalation on diminishing returns, not only REVERT");
+  assert.ok(/spec-locking layout details/i.test(opAgents), "AGENTS.md §8 must exempt exploratory visual candidates from spec-locking draft layouts");
+  assert.ok(!/cloudflare|vercel|stripe|linear|refulgent/i.test(opAgents), "AGENTS.md must remain domain-agnostic");
 });
 
-test("self-goal supports unbounded ongoing ratchet goals without hardcoded 8-run cap", () => {
+test("self-goal supports unbounded ongoing ratchet goals without hardcoded 8-run cap and guards against micro-tweak churn", () => {
   const sg = readFileSync(join(AGY_DIR, "skills", "self-goal", "SKILL.md"), "utf8");
   assert.ok(!/at most 8 runs or 4 hours/i.test(sg), "self-goal must not hardcode an 8-run / 4-hour ceiling");
   assert.ok(/unbounded|ongoing|until stopped/i.test(sg), "self-goal must document unbounded ratchet mode");
+  assert.ok(/visual craft.*bugfix|zero-pixel bugfix/i.test(sg), "self-goal must separate visual craft slices from functional bugfixes");
+  assert.ok(/micro-tweak/i.test(sg), "self-goal must guard against micro-tweak churn");
+});
+
+test("reviewer subagent supports fresh-context visual critique against exemplars and craft-floor anti-patterns", () => {
+  const rev = readFileSync(join(SKILLS_PKG, "opencode", "agents", "reviewer.md"), "utf8");
+  assert.match(rev, /visual\/UI/i, "reviewer.md must cover visual/UI aesthetic critiques");
+  assert.match(rev, /ESCALATE TO REDESIGN/i, "reviewer.md must include ESCALATE TO REDESIGN verdict");
+  assert.ok(!/cloudflare|vercel|stripe|linear|refulgent/i.test(rev), "reviewer.md must remain domain-agnostic");
 });
 
 test("follow-through judges objective request-vs-evidence gap (no assistant-confession wording heuristic)", () => {
@@ -1659,7 +1694,7 @@ test("work-state skillContent reads raw SKILL.md from skill.path when skill.cont
   };
   await ws.resolveItem(mockCtx, item, { loadedSkills: ["visual-ratchet"] });
   const authored = item.checks.filter((c) => c.skill === "visual-ratchet" && !/:load$/.test(c.id));
-  assert.equal(authored.length, 4, `expected 4 authored gate lines from disk SKILL.md, got ${authored.length}: ${JSON.stringify(item.checks)}`);
+  assert.equal(authored.length, 6, `expected 6 authored gate lines from disk SKILL.md, got ${authored.length}: ${JSON.stringify(item.checks)}`);
 });
 
 test("logo-design trace_svg.py vectorizes raster mark into color + currentColor mono SVGs with viewBox", () => {
@@ -2002,7 +2037,7 @@ test("work-state resolves authored gate lines for root-cause-debugging, pre-mort
   }
 });
 
-test("evaluate --json runs all 11 stock-vs-gated scenarios offline and matches expectations", () => {
+test("evaluate --json runs all 12 stock-vs-gated scenarios offline and matches expectations", () => {
   const res = spawnSync(process.execPath, [EVAL_PATH, "--json"], {
     encoding: "utf8",
     timeout: 60_000,
@@ -2012,11 +2047,11 @@ test("evaluate --json runs all 11 stock-vs-gated scenarios offline and matches e
   const out = JSON.parse(res.stdout);
   assert.equal(out.ok, true);
   assert.equal(out.mode, "deterministic key-free");
-  assert.equal(out.scenarios, 11);
-  assert.equal(out.passed, 11);
+  assert.equal(out.scenarios, 12);
+  assert.equal(out.passed, 12);
   assert.equal(out.failed, 0);
   assert.equal(out.networkCalls, 0);
-  assert.equal(out.rows.length, 11);
+  assert.equal(out.rows.length, 12);
   assert.ok(out.rows.every((row) => row.ok));
   assert.ok(out.rows.every((row) => row.stock.every((value) => value === "accepted")));
   assert.ok(out.rows.some((row) => row.gated.some((value) => value.startsWith("blocked"))));

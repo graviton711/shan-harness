@@ -25,12 +25,12 @@ The plugin keeps a per-session ledger of tool calls. At a completion claim (`tod
 | A file was edited and no test, build, lint, or type-check command has passed since the last edit | **Blocked.** The item returns to `in_progress` and the tool result names the missing verification. |
 | A file was edited, a verification command ran after it, and passed | Accepted |
 | A verification command ran only *before* the last edit, or failed | **Blocked** ("stale" or failed verification does not count) |
-| Only documentation/images/lockfiles were edited, or nothing was edited | Accepted |
+| Only documentation, images, lockfiles, logs, or scratch/artifact directories (`.temp/`, `tmp/`, `temp/`, `.visual-ratchet/`, `.scratch/`, `scratch/`) were edited, or nothing was edited | Accepted |
 | A build/lint/typecheck command (`npm run build`, `tsc`, `eslint`) passed after an edit with no test or runtime probe | Accepted with an explicit `[build/lint only — runtime unverified]` honesty tag |
 | User reports a prior fix still fails ("still broken", "same error", etc.), then the agent patches blindly or only runs build/lint | **Blocked** (`repro:confirm`) until the agent investigates/reproduces first and verifies with a behavioral test or runtime probe |
 | `[skills: <id>]` is bound but that skill was never loaded, or no `[skills: ...]` annotation is on the item | **Blocked** until the annotation and skill load happen |
 
-Recognised edits: the `write`, `edit`, `multiedit`, `patch`, `apply_patch`, `write_file`, `edit_file`, and `str_replace_editor` tools, plus shell commands that write files (`>`, `>>`, `tee`, `sed -i`, `rm`, `mv`, `cp`, `touch`, `git apply`, `git checkout --`, `git restore`). Documentation paths (`.md`, `.mdx`, `.txt`, `.rst`), images, and lockfiles are ignored.
+Recognised edits: the `write`, `edit`, `multiedit`, `patch`, `apply_patch`, `write_file`, `edit_file`, and `str_replace_editor` tools, plus shell commands that write files (`>`, `>>`, `tee`, `sed -i`, `rm`, `mv`, `cp`, `touch`, `git apply`, `git checkout --`, `git restore`). Documentation paths (`.md`, `.mdx`, `.txt`, `.rst`), logs, images, lockfiles, and ephemeral scratch/artifact directories (`.temp/`, `tmp/`, `temp/`, `.visual-ratchet/`, `.scratch/`, `scratch/`) are ignored. Repeated-edit thrashing warnings clear once a passing verification or `git commit` lands.
 
 Recognised verification commands include `npm`/`pnpm`/`yarn`/`bun` `test`, `build`, `lint`, `check`, `tsc`; `vitest`, `jest`, `mocha`, `pytest`, `node --test`; `cargo test|build|clippy|check`; `go test|build|vet`; `mvn test|verify`; `gradle test|check`; `dotnet test`; `swift test`; `make test|check`; `just test|check`; and similar. Override the list with the `SHAN_VERIFY_PATTERN` environment variable (a regular expression).
 
@@ -69,7 +69,7 @@ npx --yes shan-harness-skills@2 install --target opencode
 ```bash
 npm test                  # regression tests, no key or network needed
 npm run demo              # replays a rejected "done" claim, runs a real 3-test npm suite, then accepts the next claim
-npm run eval              # runs the 11-scenario ledger & contradiction matrix through the real plugin hooks
+npm run eval              # runs the 12-scenario ledger & contradiction matrix through the real plugin hooks
 npm run eval:live         # optional stock-vs-gated A/B through the real OpenCode CLI
 ```
 

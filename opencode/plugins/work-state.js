@@ -45,7 +45,7 @@ const AUDIT_MIN_MS = 60_000;
 const AUDIT_EVENTS = 10;
 // Bump when the gate rules change: the cache key and every derived gate
 // include it, so a changed rule re-derives instead of judging stale criteria.
-const GATE_VERSION = "7";
+const GATE_VERSION = "8";
 const LOG_HEAD = 8;
 const LOG_TAIL = 22;
 const INDEX_HEAD = 30;
@@ -114,7 +114,7 @@ const SHELL_TOOL_RE =
   /^(?:functions\.)?(?:bash|shell|sh|zsh|powershell|pwsh|run_command|terminal|exec|run_terminal_cmd)$/i;
 const IGNORED_EDIT_EXT_RE =
   /\.(?:md|mdx|mdx?|txt|rst|log|png|jpe?g|gif|webp|svg|ico|bmp|tiff?|avif)$/i;
-const IGNORED_TEMP_DIR_RE = /(?:^|\/)(?:\.temp|tmp|temp)\//i;
+const IGNORED_TEMP_DIR_RE = /(?:^|\/)(?:\.temp|tmp|temp|\.visual-ratchet|\.scratch|scratch)\//i;
 const IGNORED_LOCK_BASENAMES = new Set([
   "package-lock.json",
   "npm-shrinkwrap.json",
@@ -397,6 +397,22 @@ function verificationPassed(event) {
   return true;
 }
 
+function isGitCommitPassed(event) {
+  if (!event || event.ok === false || event.status === "error") return false;
+  const command =
+    typeof event.cmd === "string" && event.cmd
+      ? event.cmd
+      : typeof event.input === "object"
+        ? commandOf(event.input)
+        : String(event.input ?? "");
+  if (!/\bgit\s+(?:-C\s+\S+\s+)?commit\b/i.test(stripQuoted(command))) return false;
+  const out = String(event.out ?? event.output ?? "");
+  if (/\b(?:nothing to commit|nothing added to commit|fatal:|error:|exit code\s+(?!0\b)\d+)\b/i.test(out)) {
+    return false;
+  }
+  return true;
+}
+
 // Replay the events in an item's window in chronological order. Any edit
 // (other than docs/images/lockfiles) resets verification; a later passing
 // verification command satisfies the ledger until the next edit.
@@ -447,6 +463,10 @@ function ledgerVerdict(events, { contradictedAt = 0, adHocVerifiedAt = 0 } = {})
     }
     if (SHELL_TOOL_RE.test(toolName) && !isVerificationEvent(event)) {
       exploreCount++;
+      if (isGitCommitPassed(event)) {
+        editCounts.clear();
+        repeatedEditPath = "";
+      }
     }
     if (inContradiction) {
       if (isProbeEvent(event)) sawProbe = true;
@@ -475,6 +495,8 @@ function ledgerVerdict(events, { contradictedAt = 0, adHocVerifiedAt = 0 } = {})
         if (passed) {
           verified = true;
           failedSinceEdit = false;
+          editCounts.clear();
+          repeatedEditPath = "";
           if (kind === "behavioral" || verifyKind !== "behavioral") verifyKind = kind;
         } else {
           verified = false;
