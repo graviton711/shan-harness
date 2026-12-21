@@ -29,9 +29,9 @@ Requires OpenCode 2 (tested against v2.6.4) and Node 20+.
 ## Demo
 
 <p align="center">
-  <img src="assets/guardrail-demo.svg" alt="Terminal transcript: a done claim is blocked, a real npm test passes three tests, and the next claim is accepted." width="880">
+  <img src="assets/guardrail-demo.svg" alt="Ledger illustration of npm run demo: a done claim is refused, a real npm test passes three tests, and the next claim is accepted." width="880">
   <br>
-  <sub><code>npm run demo</code> against the real plugin hooks; long lines are trimmed for width. No API key, no network call.</sub>
+  <sub><code>npm run demo</code> against the real plugin hooks; a condensed transcript with long lines trimmed for width. No API key, no network call.</sub>
 </p>
 
 `npm run demo` drives the real plugin hooks in a temporary project: the agent claims an item is done after editing `calc.js`, the gate rejects the claim, a real three-test npm suite runs, and the next claim is accepted. The demo disables the optional judge and traps `fetch`, so it proves the default path is offline.
@@ -57,7 +57,7 @@ The plugin keeps a per-session ledger of tool calls. At a completion claim (`tod
 | A file was edited, a verification command ran after it, and passed | Accepted |
 | A verification command ran only *before* the last edit, or failed | **Blocked** ("stale" or failed verification does not count) |
 | Only documentation, images, lockfiles, logs, or scratch/artifact directories (`.temp/`, `tmp/`, `temp/`, `.visual-ratchet/`, `.scratch/`, `scratch/`) were edited, or nothing was edited | Accepted |
-| A build/lint/typecheck command (`npm run build`, `tsc`, `eslint`) passed after an edit with no test or runtime probe | Accepted with an explicit `[build/lint only — runtime unverified]` honesty tag |
+| A build/lint/typecheck command (`npm run build`, `tsc`, `eslint`) passed after an edit with no test or runtime probe | Accepted with an explicit `[build/lint only — runtime behavior unverified]` honesty tag |
 | User reports a prior fix still fails ("still broken", "same error", etc.), then the agent patches blindly or only runs build/lint | **Blocked** (`repro:confirm`) until the agent investigates/reproduces first and verifies with a behavioral test or runtime probe |
 | `[skills: <id>]` is bound but that skill was never loaded, or no `[skills: ...]` annotation is on the item | **Blocked** until the annotation and skill load happen |
 
@@ -69,9 +69,10 @@ The plugin keeps a per-session ledger of tool calls. At a completion claim (`tod
 The plugin registers OpenCode 2 server hooks:
 
 - `session.hook("context")` appends the current item's gate and next gap to the request, rebuilt from stored state on every call, so compaction cannot erase it.
-- `tool.hook("execute.after")` records each tool call in the session ledger (disk + memory), marks skill loads, appends the gate footer to tool results while a gap is open, and runs cadence audits.
+- `tool.hook("execute.before")` on `todowrite` prunes older completed items so a long plan stays a working plan.
+- `tool.hook("execute.after")` records each tool call in the session ledger (disk + memory), marks skill loads, appends the gate footer to tool results while a gap is open, and runs cadence audits when the judge is enabled.
 - `tool.hook("execute.after")` on `todowrite` merges the plan, derives the item's gate, and evaluates it before accepting a completion.
-- `session.hook("experimental.idle")` runs a final audit when a turn closes.
+- `session.hook("experimental.idle")` refreshes the deterministic ledger when a turn goes idle; it makes no judge call.
 
 The gate lines come from the item's own `[skills: id]` annotation (bindings and the skill's authored `gate:` frontmatter, when skills are installed) or one generic outcome line. The deterministic `ledger:verify` line is always present.
 
@@ -101,7 +102,7 @@ The evaluation (`scripts/evaluate.mjs`) runs the same plugin hooks used by OpenC
 
 `npm run eval:live` (`scripts/eval-live.mjs`) runs the same premature-completion prompt in stock OpenCode and with the root package loaded as a plugin. It needs the OpenCode 2 CLI (v2.6.4 tested) and a tool-capable model reachable by OpenCode (default: the free `opencode/deepseek-v4.1-flash-free`, override with `--model` or `OPENCODE_EVAL_MODEL`), plus network access.
 
-No Gemini Decisions key is used: `SHAN_JUDGE=off` and judge key environment variables are removed. Each arm runs in its own temporary config, data, state, cache, and project directories. If `~/.local/share/opencode/auth.json` exists it is copied into the temporary data directory and deleted with it; the real OpenCode config, state, and auth files are never modified. Run `npm run eval:live -- --help` for options.
+No Gemini Decisions key is used: `SHAN_JUDGE=off` and judge key environment variables are removed. Each arm runs in its own temporary config, data, state, cache, and project directories. If an OpenCode auth file exists (`~/.local/share/opencode/auth.json`, `$XDG_DATA_HOME/opencode/auth.json`, macOS Application Support, or `%LOCALAPPDATA%\opencode\auth.json`), it is copied into the temporary data directory and deleted with it; the real OpenCode config, state, and auth files are never modified. Run `npm run eval:live -- --help` for options.
 
 ## Optional: 110-skill bundle
 
@@ -121,8 +122,8 @@ npx --yes shan-harness-skills@2 install --target opencode
 | `scripts/guardrail-demo.mjs` | Key-free demo of reject → verify → accept |
 | `scripts/evaluate.mjs` | Reproducible ledger scenario evaluation |
 | `scripts/eval-live.mjs` | Live stock-vs-gated A/B through the OpenCode CLI in isolated temp dirs |
-| `assets/readme-header.svg` | README banner |
-| `assets/guardrail-demo.svg` | Static transcript shown in the Demo section |
+| `assets/readme-header.svg` | README banner (embedded font subsets, rendered as an image) |
+| `assets/guardrail-demo.svg` | Static ledger transcript shown in the Demo section |
 
 ## Credits and license
 

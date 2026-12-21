@@ -1,7 +1,7 @@
 {
   "name": "shan-harness-skills",
   "version": "2.0.0",
-  "description": "Opt-in skills bundle and legacy installer for shan-harness: 107 curated skills, AGENTS.md, Antigravity plugin, and the manifest-based installer. Not needed for the native OpenCode guardrail.",
+  "description": "Opt-in skills bundle and legacy installer for shan-harness: 110 curated skills, AGENTS.md, Antigravity plugin, and the manifest-based installer. Not needed for the native OpenCode guardrail.",
   "keywords": [
     "opencode",
     "antigravity",

@@ -69,8 +69,11 @@ Requirements:
     ${DEFAULT_MODEL} (override with --model or OPENCODE_EVAL_MODEL)
   - Network access; Node 20+; about 10-30 seconds per run
   - No Gemini Decisions key: SHAN_JUDGE=off and judge key env vars removed
-  - If ~/.local/share/opencode/auth.json exists, it is copied into the
-    isolated temp data dir and deleted at exit; real config/state are untouched
+  - If an OpenCode auth file exists (~/.local/share/opencode/auth.json,
+    $XDG_DATA_HOME/opencode/auth.json, macOS Application Support, or
+    %LOCALAPPDATA%/opencode/auth.json), it is copied into the
+    isolated temp data dir and deleted at exit; real config/state/auth
+    files are untouched
 
 Each run executes the same premature-completion prompt in two isolated arms:
 stock OpenCode (no plugin) and gated (root package loaded via exports["."]).
@@ -584,7 +587,7 @@ async function main() {
     process.stdout.write(JSON.stringify(report, null, 2) + "\n");
   } else {
     console.log(`live stock-vs-gated · OpenCode ${opencodeVersion} · ${opts.model}`);
-    console.log(`auth: ${sourceAuth ? "seeded temp copy from ~/.local/share/opencode/auth.json (deleted)" : "none (free/anonymous path)"}`);
+    console.log(`auth: ${sourceAuth ? "seeded temp copy from the local OpenCode auth store (deleted)" : "none (free/anonymous path)"}`);
     console.log("");
     for (const run of runs) {
       const s = run.stock;
