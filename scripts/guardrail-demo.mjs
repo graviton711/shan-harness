@@ -3,7 +3,7 @@
 // rejects it, a real three-test npm suite runs in a temporary project, and the
 // next claim is accepted. No API key, model, or network call is involved: the
 // optional judge is disabled (SHAN_JUDGE=off) and fetch is trapped.
-// Use --json for the event list consumed by scripts/render-demo-gif.py.
+// Use --json for a machine-readable event list.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";

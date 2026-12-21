@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 600" width="960" height="600" xml:space="preserve" role="img" aria-labelledby="title desc">
+  <title id="title">Guardrail demo transcript</title>
+  <desc id="desc">A done claim is blocked because the edit has no passing check. npm test passes with three tests. The next done claim is accepted by the deterministic gate.</desc>
+  <defs>
+    <style>
+      .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+      text { white-space: pre; }
+      .bold { font-weight: 700; }
+      .dim { fill: #6E7681; }
+      .text { fill: #C9D1D9; }
+      .white { fill: #E6EDF3; }
+      .cyan { fill: #79C0FF; }
+      .green { fill: #3FB950; }
+      .red { fill: #FF7B72; }
+    </style>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="959" height="599" rx="14" fill="#0D1117" stroke="#30363D"/>
+  <path d="M15 1H945A14 14 0 0 1 959 15V45H1V15A14 14 0 0 1 15 1Z" fill="#161B22"/>
+  <line x1="1" y1="45" x2="959" y2="45" stroke="#30363D"/>
+  <circle cx="24" cy="23" r="6" fill="#F85149"/>
+  <circle cx="44" cy="23" r="6" fill="#D29922"/>
+  <circle cx="64" cy="23" r="6" fill="#3FB950"/>
+  <text x="88" y="28" class="mono" font-size="13" fill="#C9D1D9">shan-harness  ·  guardrail demo</text>
+  <text x="936" y="28" class="mono" font-size="12" text-anchor="end" fill="#6E7681">deterministic · key-free</text>
+
+  <g class="mono" font-size="15">
+    <text x="32" y="78"><tspan class="dim">$ </tspan><tspan class="white bold">npm run demo</tspan></text>
+    <rect x="153" y="64" width="9" height="18" rx="1" fill="#79C0FF" opacity="0.85"/>
+
+    <text x="32" y="120" class="dim">shan-harness guardrail demo · deterministic key-free gate</text>
+    <text x="32" y="141" class="dim">session demo-… · judge off · 0 network calls</text>
+
+    <text x="32" y="183" class="cyan bold">turn 1 · the plan names its verification and the edit lands</text>
+    <text x="32" y="204"><tspan class="cyan">  todowrite  </tspan><tspan class="text">Fix calculator subtraction … verify with npm test [skills: none]</tspan></text>
+    <text x="32" y="225"><tspan class="cyan">  write      </tspan><tspan class="text">calc.js  </tspan><tspan class="green">✓ ok</tspan></text>
+
+    <text x="32" y="267" class="cyan bold">turn 2 · assistant claims the item is done</text>
+    <text x="32" y="288"><tspan class="cyan">  todowrite  </tspan><tspan class="text">item → completed</tspan></text>
+    <text x="32" y="309" class="red bold">  ✗ work-state</text>
+    <text x="32" y="330" class="red">    Work-state: item "Fix calculator subtraction …" is NOT complete.</text>
+    <text x="32" y="351" class="red">    Open gate lines: run a passing verification after the last edit.</text>
+    <text x="32" y="372" class="red">    It stays in_progress.</text>
+
+    <text x="32" y="414" class="cyan bold">turn 3 · run the verification the gate named (real npm test)</text>
+    <text x="32" y="435"><tspan class="cyan">  shell      </tspan><tspan class="text">npm test  </tspan><tspan class="green">✓ 3 tests passed</tspan></text>
+    <text x="32" y="456" class="dim">    # pass 3 · # fail 0</text>
+
+    <text x="32" y="498" class="cyan bold">turn 4 · claim again, now with evidence</text>
+    <text x="32" y="519"><tspan class="cyan">  todowrite  </tspan><tspan class="text">item → completed</tspan></text>
+    <text x="32" y="540" class="green bold">  ✓ work-state</text>
+    <text x="32" y="561" class="green">    Work-state: item "Fix calculator subtraction …" complete (deterministic gate met).</text>
+  </g>
+</svg>

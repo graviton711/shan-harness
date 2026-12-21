@@ -38,6 +38,7 @@
     "eval:live": "node scripts/eval-live.mjs"
   },
   "files": [
+    "assets/",
     "opencode/plugins/",
     "README.md",
     "LICENSE"

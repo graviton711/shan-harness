@@ -1903,7 +1903,7 @@ test("root package: native OpenCode 2 entry exports id shan-harness and setup wi
   assert.equal(pkg.exports["."], "./opencode/plugins/index.js");
   assert.equal(pkg.exports["./package.json"], "./package.json");
   assert.equal(pkg.dependencies, undefined, "root plugin must have no runtime dependencies");
-  assert.deepEqual(pkg.files, ["opencode/plugins/", "README.md", "LICENSE"]);
+  assert.deepEqual(pkg.files, ["assets/", "opencode/plugins/", "README.md", "LICENSE"]);
   assert.equal(pkg.scripts.test, "node --test test/harness.test.mjs");
   assert.equal(pkg.scripts.demo, "node scripts/guardrail-demo.mjs");
   assert.equal(pkg.scripts.eval, "node scripts/evaluate.mjs");
@@ -1939,7 +1939,7 @@ test("root package: native OpenCode 2 entry exports id shan-harness and setup wi
   await dispose();
 });
 
-test("npm pack dry-run ships only the two root plugin files, README.md, LICENSE, and package.json", () => {
+test("npm pack dry-run ships the two root plugin files, README assets, LICENSE, and package.json", () => {
   const npmCli = join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
   const npmArgs = ["pack", "--dry-run", "--json", "--ignore-scripts"];
   const env = offlineChildEnv();
@@ -1960,6 +1960,8 @@ test("npm pack dry-run ships only the two root plugin files, README.md, LICENSE,
   assert.deepEqual(paths, [
     "LICENSE",
     "README.md",
+    "assets/guardrail-demo.svg",
+    "assets/readme-header.svg",
     "opencode/plugins/index.js",
     "opencode/plugins/work-state.js",
     "package.json",
