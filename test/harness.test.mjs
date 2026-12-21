@@ -1984,8 +1984,20 @@ test("README header SVGs are self-contained, animated, and paired for light and 
   for (const name of ["readme-header.svg", "readme-header-dark.svg"]) {
     const svg = readFileSync(join(REPO_ROOT, "assets", name), "utf8");
     assert.match(svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 1280 400"/, name);
-    assert.match(svg, /@keyframes draw\b[\s\S]*?stroke-dashoffset/, `${name} must reveal the leaf along its spine`);
-    assert.match(svg, /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.draw, \.rise, \.glow \{ animation: none; \}\s*\}/, name);
+    assert.match(svg, /@keyframes leaf-draw\b[\s\S]*?stroke-dashoffset/, `${name} must reveal the leaf along its spine`);
+    assert.match(svg, /@keyframes nib-draw\b[\s\S]*?stroke-dashoffset/, `${name} must first write the S with a nib stroke`);
+    assert.match(svg, /@keyframes vein-draw\b[\s\S]*?stroke-dashoffset/, `${name} must sprout the leaf veins`);
+    assert.match(svg, /@keyframes leaf-settle\b[\s\S]*?rotate\([\s\S]*?scale\(/, `${name} must let the leaf settle with a springy tilt`);
+    assert.match(svg, /@keyframes glyph-rise\b[\s\S]*?rotate\([\s\S]*?scale\(/, `${name} must rise the wordmark letters one by one`);
+    assert.match(svg, /@keyframes tag-glyph\b[\s\S]*?translateY\(/, `${name} must bring the tagline in as a letter wave`);
+    assert.match(svg, /@keyframes tag-sheen\b[\s\S]*?translateX\(/, `${name} must sweep a glint across the tagline`);
+    assert.match(
+      svg,
+      /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.draw, \.nib, \.leaf, \.vein, \.leaf-sheen, \.glyph, \.tag-glyph, \.tag-sheen, \.glow \{ animation: none; \}\s*\}/,
+      `${name} must freeze to the full static lockup when reduced motion is requested`,
+    );
+    assert.equal((svg.match(/class="glyph(?:\s[^"]*)?"/g) || []).length, 12, `${name} animates the wordmark letter by letter`);
+    assert.equal((svg.match(/class="tag-glyph"/g) || []).length, 34, `${name} animates the tagline letter by letter`);
     assert.equal((svg.match(/@font-face\{/g) || []).length, 2, `${name} embeds the two font subsets`);
     assert.ok(!/<script\b/i.test(svg), `${name} must not contain scripts`);
     assert.ok(!/(?:href|src)\s*=\s*["']https?:/i.test(svg), `${name} must not reference external resources`);
