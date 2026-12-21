@@ -1961,6 +1961,7 @@ test("npm pack dry-run ships the two root plugin files, README assets, LICENSE, 
     "LICENSE",
     "README.md",
     "assets/guardrail-demo.svg",
+    "assets/readme-header-dark.svg",
     "assets/readme-header.svg",
     "opencode/plugins/index.js",
     "opencode/plugins/work-state.js",
@@ -1971,6 +1972,25 @@ test("npm pack dry-run ships the two root plugin files, README assets, LICENSE, 
     paths.every((path) => !/^(?:packages|test|scripts|docs)\//.test(path)),
     "skills bundle, tests, scripts, and docs must not ship in the root package",
   );
+});
+
+test("README header SVGs are self-contained, animated, and paired for light and dark themes", () => {
+  const readme = readFileSync(join(REPO_ROOT, "README.md"), "utf8");
+  assert.match(
+    readme,
+    /<picture>\s*<source media="\(prefers-color-scheme: dark\)" srcset="assets\/readme-header-dark\.svg">\s*<img src="assets\/readme-header\.svg"/,
+    "README banner must swap to the dark header via <picture>",
+  );
+  for (const name of ["readme-header.svg", "readme-header-dark.svg"]) {
+    const svg = readFileSync(join(REPO_ROOT, "assets", name), "utf8");
+    assert.match(svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 1280 400"/, name);
+    assert.match(svg, /@keyframes draw\b[\s\S]*?stroke-dashoffset/, `${name} must reveal the leaf along its spine`);
+    assert.match(svg, /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.draw, \.rise, \.glow \{ animation: none; \}\s*\}/, name);
+    assert.equal((svg.match(/@font-face\{/g) || []).length, 2, `${name} embeds the two font subsets`);
+    assert.ok(!/<script\b/i.test(svg), `${name} must not contain scripts`);
+    assert.ok(!/(?:href|src)\s*=\s*["']https?:/i.test(svg), `${name} must not reference external resources`);
+    assert.ok(!/url\(\s*["']?https?:/i.test(svg), `${name} must not reference external URLs`);
+  }
 });
 
 test("guardrail demo --json runs key-free through the root plugin and reports reject then accept", () => {

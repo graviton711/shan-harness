@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="assets/readme-header.svg" alt="shan-harness — the done-claim guardrail for OpenCode" width="900">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme-header-dark.svg">
+    <img src="assets/readme-header.svg" alt="An animated rainbow-red autumn leaf curved into the letter S draws itself in beside the shan-harness wordmark and the tagline: The done-claim guardrail for OpenCode." width="900">
+  </picture>
 </p>
 
 # shan-harness
@@ -116,7 +119,8 @@ npx --yes shan-harness-skills@2 install --target opencode
 | `scripts/guardrail-demo.mjs` | Key-free demo of reject → verify → accept |
 | `scripts/evaluate.mjs` | Reproducible ledger scenario evaluation |
 | `scripts/eval-live.mjs` | Live stock-vs-gated A/B through the OpenCode CLI in isolated temp dirs |
-| `assets/readme-header.svg` | README banner (embedded font subsets, rendered as an image) |
+| `assets/readme-header.svg` | README banner: a rainbow-red autumn leaf curves into an S and draws itself in (light theme; embedded font subsets, rendered as an image) |
+| `assets/readme-header-dark.svg` | Dark-theme banner variant selected by `prefers-color-scheme: dark` |
 | `assets/guardrail-demo.svg` | Static ledger transcript shown in the Demo section |
 
 ## Credits and license
