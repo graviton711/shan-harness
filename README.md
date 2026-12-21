@@ -2,14 +2,6 @@
   <img src="assets/readme-header.svg" alt="shan-harness — the done-claim guardrail for OpenCode" width="900">
 </p>
 
-<p align="center">
-  <a href="https://github.com/graviton711/shan-harness/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/graviton711/shan-harness/ci.yml?style=for-the-badge&labelColor=0B0B0C"></a>
-  <a href="https://www.npmjs.com/package/shan-harness"><img alt="npm" src="https://img.shields.io/npm/v/shan-harness?style=for-the-badge&labelColor=0B0B0C&color=CB3837"></a>
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-3A78FF?style=for-the-badge&labelColor=0B0B0C"></a>
-  <img alt="OpenCode 2" src="https://img.shields.io/badge/OpenCode-2-0E9FD8?style=for-the-badge&labelColor=0B0B0C">
-  <img alt="Zero runtime dependencies" src="https://img.shields.io/badge/runtime_deps-0-3FB950?style=for-the-badge&labelColor=0B0B0C">
-</p>
-
 # shan-harness
 
 **The OpenCode guardrail that won't let your agent say "done" until a check has passed since the last edit.**
@@ -103,6 +95,8 @@ The evaluation (`scripts/evaluate.mjs`) runs the same plugin hooks used by OpenC
 `npm run eval:live` (`scripts/eval-live.mjs`) runs the same premature-completion prompt in stock OpenCode and with the root package loaded as a plugin. It needs the OpenCode 2 CLI (v2.6.4 tested) and a tool-capable model reachable by OpenCode (default: the free `opencode/deepseek-v4.1-flash-free`, override with `--model` or `OPENCODE_EVAL_MODEL`), plus network access.
 
 No Gemini Decisions key is used: `SHAN_JUDGE=off` and judge key environment variables are removed. Each arm runs in its own temporary config, data, state, cache, and project directories. If an OpenCode auth file exists (`~/.local/share/opencode/auth.json`, `$XDG_DATA_HOME/opencode/auth.json`, macOS Application Support, or `%LOCALAPPDATA%\opencode\auth.json`), it is copied into the temporary data directory and deleted with it; the real OpenCode config, state, and auth files are never modified. Run `npm run eval:live -- --help` for options.
+
+CI runs `npm test` on every push to `main` and every pull request ([workflow](.github/workflows/ci.yml), [Actions](https://github.com/graviton711/shan-harness/actions/workflows/ci.yml)).
 
 ## Optional: 110-skill bundle
 
